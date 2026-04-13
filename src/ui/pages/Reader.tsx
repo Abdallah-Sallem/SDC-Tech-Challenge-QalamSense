@@ -1,0 +1,497 @@
+/**
+ * Reader.tsx
+ * RÔLE : Page de lecture principale avec intégration du SessionClassifier.
+ *
+ * FONCTIONNALITÉ CLÉ :
+ * - Crée une session de lecture
+ * - Intègre le SessionClassifier pour classification automatique après session
+ * - Sauvegarde la classification dans le profil pour adaptation future
+ *
+ * FLUX :
+ * 1. Session commence → métriques accumulées par AdaptiveReader
+ * 2. Session se termine → SessionClassifier.classify()
+ * 3. Classification sauvegardée → Profil mis à jour pour sessions suivantes
+ */
+
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { AdaptiveReader } from '../components/AdaptiveReader';
+import { SessionRepository } from '../../storage/SessionRepository';
+import { ProfileRepository } from '../../storage/ProfileRepository';
+import { LocalDB } from '../../storage/LocalDB';
+import { Encryptor } from '../../security/Encryptor';
+import { ConsentManager } from '../../security/ConsentManager';
+import { EventBus } from '../../core/event-bus/EventBus';
+import { SessionClassifier } from '../../core/classification/SessionClassifier';
+import { ProfileLearner } from '../../core/ai-engine/ProfileLearner';
+import { generateId } from '../../shared/utils';
+import type {
+  StudentProfile,
+  TeacherText,
+  DifficultySignal,
+  GazeMetrics,
+  ClassificationOutput,
+  AdaptationParams
+} from '../../shared/types';
+
+interface ReaderPageProps {
+  profile: StudentProfile;
+  text: TeacherText;
+  onExit: () => void;
+  onProfileUpdated?: (updatedProfile: StudentProfile) => void;
+}
+
+// Clé de dérivation fixe pour le stockage local
+const LOCAL_DB_PASSWORD = 'qalam-sense-local-key';
+
+// 🔐 CRITIQUE : Salt FIXE pour PBKDF2 (pas aléatoire !)
+// Sinon chaque fois qu'on ouvre la DB, la clé sera différente et déchiffrement échouera
+const FIXED_SALT = new Uint8Array([
+  0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,
+  0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22,
+]);
+
+export const Reader: React.FC<ReaderPageProps> = ({
+  profile,
+  text,
+  onExit,
+  onProfileUpdated
+}) => {
+  const actualSessionIdRef = useRef<string | null>(null);  // 🔥 L'ID RÉEL de la session en DB
+  const repoRef = useRef<SessionRepository | null>(null);
+  const profileRepoRef = useRef<ProfileRepository | null>(null);
+
+  // ── État pour la classification ───────────────────────────────────────────
+  const [dbReady, setDbReady] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [classification, setClassification] = useState<ClassificationOutput | null>(null);
+  const [isClassifying, setIsClassifying] = useState(false);
+
+  // ── Instances des modules ML ──────────────────────────────────────────────
+  const classifierRef = useRef<SessionClassifier>(new SessionClassifier());
+  const learnerRef = useRef<ProfileLearner>(new ProfileLearner(profile));
+
+  // ── Accumulation des métriques pendant la session ────────────────────────
+  const signalsRef = useRef<DifficultySignal[]>([]);
+  const metricsRef = useRef<GazeMetrics[]>([]);
+
+  // ── Vérifier le consentement eye-tracking ─────────────────────────────────
+  const consentMgr = new ConsentManager();
+  const hasEyeConsent = consentMgr.canUseEyeTracking(profile.id);
+
+  // ── Initialiser LocalDB et s'abonner aux événements ─────────────────────
+  useEffect(() => {
+    let isMounted = true;
+
+    const init = async () => {
+      try {
+        const encryptor = new Encryptor();
+        // 🔐 Utiliser FIXED_SALT (pas aléatoire) pour cohérence déchiffrement
+        await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
+
+        const db = new LocalDB(encryptor);
+        await db.open();
+
+        if (!isMounted) return;
+
+        repoRef.current = new SessionRepository(db);
+        profileRepoRef.current = new ProfileRepository(db);
+
+        // ── Charger la classification existante du profil ───────────────
+        const currentProfile = await profileRepoRef.current.findById(profile.id);
+        const sessions = await repoRef.current.findByStudent(profile.id);
+        
+        // Si le profil a déjà une classification, la restaurer
+        if (currentProfile?.classification && currentProfile?.classificationConfidence !== undefined) {
+          const restoredClassification: ClassificationOutput = {
+            classification: currentProfile.classification,
+            confidence: currentProfile.classificationConfidence,
+            difficultyScores: {
+              dyslexia: 0,
+              fatigue: 0,
+              attention: 0,
+              lineTracking: 0,
+            },
+            recommendedTier: currentProfile.classificationConfidence > 0.7 ? 'strong' : 
+                           currentProfile.classificationConfidence > 0.5 ? 'moderate' : 'light',
+            sessionCount: sessions.length,
+            needsMoreData: sessions.length < 3,
+          };
+          setClassification(restoredClassification);
+          classifierRef.current = new SessionClassifier();
+        }
+
+        // ── Créer la session de lecture ───────────────────────────────
+        const createdSession = await repoRef.current.create({
+          studentId: profile.id,
+          textId: text.id,
+          startedAt: new Date(),
+          adaptationsApplied: [],
+          averageDifficultyLevel: 0,
+          wordsRead: 0,
+          language: profile.language,
+        });
+        actualSessionIdRef.current = createdSession.id;  // 🔥 Stocker l'ID RÉEL
+
+        // ── Émettre événement de début de session ─────────────────────
+        EventBus.emit('session:start', {
+          id: createdSession.id,
+          studentId: profile.id,
+          textId: text.id,
+        }, createdSession.id);
+
+        // ── S'abonner aux métriques de regard (pour accumulation) ──────
+        const unsubMetrics = EventBus.on<GazeMetrics>('gaze:metrics', (event) => {
+          metricsRef.current.push(event.payload);
+        });
+
+        // ── S'abonner aux signaux de difficulté ───────────────────────
+        const unsubDifficulty = EventBus.on<DifficultySignal>('difficulty:detected', (event) => {
+          signalsRef.current.push(event.payload);
+        });
+
+        if (isMounted) {
+          setDbReady(true);
+        }
+
+        // ── Cleanup à la fin ─────────────────────────────────────────
+        return () => {
+          unsubMetrics();
+          unsubDifficulty();
+        };
+
+      } catch (err) {
+        if (!isMounted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setDbError(msg);
+        setDbReady(true);
+        console.warn('Reader: DB init failed, continuing without storage:', msg);
+      }
+    };
+
+    init();
+
+    return () => {
+      isMounted = false;
+      if (actualSessionIdRef.current) {
+        EventBus.emit('session:end', { sessionId: actualSessionIdRef.current }, actualSessionIdRef.current);
+      }
+    };
+  }, [profile.id, text.id]);
+
+  // ── Classification en fin de session ────────────────────────────────────
+  const handleSessionEnd = useCallback(async (
+    wordsRead: number,
+    averageDifficulty: number
+  ) => {
+    if (!repoRef.current || !profileRepoRef.current || !actualSessionIdRef.current) return;
+
+    setIsClassifying(true);
+
+    try {
+      // ── Étape 1 : Enregistrer les métriques dans le classifier d'abord ─
+      classifierRef.current.accumulateSessionMetrics(
+        signalsRef.current,
+        metricsRef.current
+      );
+
+      // ── Étape 2 : Classifier le profil de l'élève ──────────────────
+      const classificationResult = classifierRef.current.classify();
+
+      // ── Étape 3 : Affiner les seuils avec ProfileLearner ────────────
+      const newThreshold = learnerRef.current.refineThreshold();
+
+      // ── Étape 4 : Mettre à jour la session avec classification ──────
+      await repoRef.current.update(actualSessionIdRef.current, {
+        endedAt: new Date(),
+        wordsRead,
+        averageDifficultyLevel: averageDifficulty,
+      });
+
+      // Sauvegarder la classification dans la session
+      await repoRef.current.updateClassification(actualSessionIdRef.current, classificationResult);
+
+      // ── Étape 5 : Mettre à jour le profil élève ──────────────────────
+      // C'est cette mise à jour qui permet l'adaptation AUTOMATIQUE
+      // dans les sessions suivantes
+      const updatedProfile: Partial<StudentProfile> = {
+        classification: classificationResult.classification,
+        classificationConfidence: classificationResult.confidence,
+        adaptationThreshold: newThreshold,
+      };
+
+      await profileRepoRef.current.update(profile.id, updatedProfile);
+
+      // ── Émettre événement de classification ─────────────────────────
+      EventBus.emit('session:classified', {
+        sessionId: actualSessionIdRef.current,
+        classification: classificationResult,
+        profileUpdate: updatedProfile,
+      }, actualSessionIdRef.current);
+
+      // ── Mettre à jour l'état local ──────────────────────────────────
+      setClassification(classificationResult);
+
+      // Notifier le parent si besoin (pour navigation)
+      if (onProfileUpdated && profileRepoRef.current) {
+        const fullProfile = await profileRepoRef.current.findById(profile.id);
+        if (fullProfile) {
+          onProfileUpdated(fullProfile);
+        }
+      }
+
+      // ── Log pour debugging ─────────────────────────────────────────
+      console.info('📊 Session classified:', {
+        classification: classificationResult.classification,
+        confidence: classificationResult.confidence,
+        recommendedTier: classificationResult.recommendedTier,
+        sessionCount: classificationResult.sessionCount,
+      });
+
+    } catch (err) {
+      console.error('Reader: Classification failed:', err);
+    } finally {
+      setIsClassifying(false);
+      // ✅ AUTO-EXIT après classification (pas d'attente utilisateur)
+      onExit();
+    }
+  }, [profile.id, onExit]);
+
+  // ── Récupérer les adaptations recommandées pour cette session ───────────
+  const getDefaultAdaptationsByProfile = useCallback((): Partial<AdaptationParams> => {
+    const adaptations: Partial<AdaptationParams> = {
+      fontFamily: 'inherit',
+      lineHeight: 1.6,
+      letterSpacing: '0.02em',
+      wordSpacing: '0.05em',
+    };
+
+    // ── Adaptations selon la neurodivergence connue ─────────────────────
+    if (profile.neurodivergenceTypes.includes('dyslexia')) {
+      // Dyslexie confirmée → adaptations légères dès le départ
+      adaptations.fontFamily = 'AtkinsonHyperlegible';
+      adaptations.lineHeight = 1.8;
+      adaptations.letterSpacing = '0.05em';
+      adaptations.wordSpacing = '0.1em';
+      adaptations.backgroundColor = '#FFFEF5';
+    }
+
+    if (profile.neurodivergenceTypes.includes('adhd')) {
+      // TDAH confirmé → réduire les distractions
+      adaptations.backgroundColor = '#FAFAFA';
+      adaptations.wordSpacing = '0.1em';
+      adaptations.letterSpacing = '0.05em';
+    }
+
+    // ── Adaptations selon l'âge ────────────────────────────────────────
+    if (profile.age <= 8) {
+      // Enfants : police plus grande, espacement ample
+      adaptations.fontSize = '1.15rem';
+      adaptations.lineHeight = 2.0;
+    } else if (profile.age <= 12) {
+      // Pré-adolescents : légère augmentation
+      adaptations.fontSize = '1.05rem';
+      adaptations.lineHeight = 1.8;
+    }
+
+    return adaptations;
+  }, [profile.neurodivergenceTypes, profile.age]);
+
+  const getRecommendedAdaptations = useCallback((): Partial<AdaptationParams> => {
+    // Si on a une classification → utiliser les adaptations spécifiques
+    if (classification) {
+      const type = classification.classification;
+      const tier = classification.recommendedTier;
+
+      // ── Mappage Classification → Adaptations CSS ──────────────────────────
+      const adaptationPresets: Record<string, Record<string, Partial<AdaptationParams>>> = {
+        'dyslexia-visual': {
+          light: { fontFamily: 'inherit', lineHeight: 1.8, letterSpacing: '0.05em' },
+          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.0, letterSpacing: '0.1em' },
+          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.4, letterSpacing: '0.15em', fontSize: '1.15rem' },
+        },
+        'cognitive-fatigue': {
+          light: { lineHeight: 1.8, backgroundColor: '#FFFEF5' },
+          moderate: { backgroundColor: '#FFF8E7', textColor: '#2D2D2A' },
+          strong: { backgroundColor: '#F0F4FF', contrastLevel: 'high' },
+        },
+        'attention-difficulty': {
+          light: { wordSpacing: '0.1em', letterSpacing: '0.05em' },
+          moderate: { wordSpacing: '0.2em', letterSpacing: '0.1em', lineHeight: 2.0 },
+          strong: { fontFamily: 'OpenDyslexic', wordSpacing: '0.35em', lineHeight: 2.4 },
+        },
+        'mixed-difficulty': {
+          light: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.0, backgroundColor: '#FFF8E1' },
+          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.3, letterSpacing: '0.1em', backgroundColor: '#FFF3CD' },
+          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.6, letterSpacing: '0.12em', backgroundColor: '#F0F4FF', fontSize: '1.15rem', contrastLevel: 'maximum' },
+        },
+      };
+
+      return adaptationPresets[type]?.[tier] ?? { fontFamily: 'inherit', lineHeight: 1.6 };
+    }
+
+    // Pas de classification → utiliser les adaptations de base du profil
+    return getDefaultAdaptationsByProfile();
+  }, [classification, getDefaultAdaptationsByProfile]);
+
+  return (
+    <div style={{ minHeight: '100vh', fontFamily: 'inherit' }}>
+
+      {/* Barre de navigation */}
+      <nav style={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 100,
+        background: 'rgba(255,255,255,0.95)',
+        backdropFilter: 'blur(8px)',
+        borderBottom: '1px solid #E8E8E6',
+        padding: '0.6rem 1.25rem',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}>
+        <button
+          onClick={onExit}
+          disabled={isClassifying}
+          style={{
+            padding: '0.4rem 0.875rem',
+            border: '1px solid #D3D1C7',
+            borderRadius: 8,
+            background: isClassifying ? '#F0F0F0' : 'transparent',
+            cursor: isClassifying ? 'not-allowed' : 'pointer',
+            fontSize: '0.85rem',
+            color: isClassifying ? '#B4B2A9' : '#5F5E5A',
+            opacity: isClassifying ? 0.6 : 1,
+            transition: 'all 0.2s',
+          }}
+        >
+          {isClassifying ? '💾 Sauvegarde...' : '← Retour'}
+        </button>
+
+        <span style={{ fontSize: '0.85rem', fontWeight: 500, color: '#444441' }}>
+          {profile.name} · {text.title}
+        </span>
+
+        {/* Indicateur de classification */}
+        {classification && (
+          <span style={{
+            fontSize: '0.7rem',
+            padding: '0.25rem 0.5rem',
+            background: getClassificationColor(classification.classification),
+            color: '#FFF',
+            borderRadius: 4,
+          }}>
+            {formatClassification(classification.classification)}
+          </span>
+        )}
+      </nav>
+
+      {/* Avertissement DB si erreur non bloquante */}
+      {dbError && (
+        <div style={{
+          padding: '0.4rem 1.25rem',
+          background: '#FFF8E7',
+          borderBottom: '1px solid #F0D080',
+          fontSize: '0.78rem',
+          color: '#854F0B',
+        }}>
+          ⚠️ Stockage local indisponible — la session ne sera pas sauvegardée
+        </div>
+      )}
+
+      {/* Indicateur de classification en cours */}
+      {isClassifying && (
+        <div style={{
+          padding: '0.4rem 1.25rem',
+          background: '#E8F4FD',
+          borderBottom: '1px solid #B8D4E8',
+          fontSize: '0.78rem',
+          color: '#1A6B9A',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+        }}>
+          <span>🔄</span>
+          <span>Classification en cours pour adapter les futures sessions...</span>
+        </div>
+      )}
+
+      {/* Bannière si consentement caméra manquant */}
+      {!hasEyeConsent && (
+        <div style={{
+          padding: '0.6rem 1.25rem',
+          background: '#F1EFE8',
+          borderBottom: '1px solid #D3D1C7',
+          fontSize: '0.82rem',
+          color: '#5F5E5A',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+        }}>
+          <span>📷</span>
+          <span>
+            Le suivi oculaire est désactivé. Le parent doit autoriser la caméra
+            depuis l'espace parent pour activer cette fonctionnalité.
+          </span>
+        </div>
+      )}
+
+      {/* Bannière de profil classifié */}
+      {classification && (
+        <div style={{
+          padding: '0.5rem 1.25rem',
+          background: getClassificationColor(classification.classification) + '20',
+          borderBottom: `1px solid ${getClassificationColor(classification.classification)}40`,
+          fontSize: '0.78rem',
+          color: '#444',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+        }}>
+          <span>📊</span>
+          <span>
+            <strong>Session {classification.sessionCount}</strong> —
+            Profil détecté : <strong>{formatClassification(classification.classification)}</strong>
+            {' '}(confiance {Math.round(classification.confidence * 100)}%)
+            {' '}| Adaptation : <strong>{classification.recommendedTier}</strong>
+          </span>
+        </div>
+      )}
+
+      {/* Lecteur adaptatif */}
+      <div style={{ maxWidth: 680, margin: '0 auto', padding: '2rem 1.5rem' }}>
+        {dbReady && actualSessionIdRef.current && (
+          <AdaptiveReader
+            profile={profile}
+            text={text}
+            sessionId={actualSessionIdRef.current}
+            onSessionEnd={handleSessionEnd}
+            recommendedAdaptations={getRecommendedAdaptations()}
+            hasEyeConsent={hasEyeConsent}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ─── Helpers pour l'affichage ──────────────────────────────────────────────
+
+function getClassificationColor(classification: string): string {
+  const colors: Record<string, string> = {
+    'dyslexia-visual': '#8B5CF6',      // Violet
+    'cognitive-fatigue': '#F59E0B',    // Orange
+    'attention-difficulty': '#EF4444',  // Rouge
+    'mixed-difficulty': '#EC4899',      // Rose
+  };
+  return colors[classification] ?? '#6B7280';
+}
+
+function formatClassification(classification: string): string {
+  const labels: Record<string, string> = {
+    'dyslexia-visual': 'Dyslexie visuelle',
+    'cognitive-fatigue': 'Fatigue cognitive',
+    'attention-difficulty': 'Difficulté attention',
+    'mixed-difficulty': 'Comorbidité',
+  };
+  return labels[classification] ?? classification;
+}

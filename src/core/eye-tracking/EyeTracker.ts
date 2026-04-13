@@ -1,0 +1,168 @@
+/**
+ * EyeTracker.ts
+ * RÔLE : Interface entre WebGazer.js (webcam) et le reste de l'application.
+ * Attend que WebGazer soit chargé, demande la permission caméra explicitement,
+ * et fonctionne en mode dégradé si la permission est refusée.
+ */
+
+import { EventBus }        from '../event-bus/EventBus';
+import { GazeAnonymizer }  from './GazeAnonymizer';
+import { logger }          from '../../shared/logger';
+import { EYE_TRACKING_INTERVAL_MS } from '../../shared/constants';
+
+declare global {
+  interface Window {
+    webgazer: {
+      setGazeListener: (fn: (data: { x: number; y: number } | null, ts: number) => void) => Window['webgazer'];
+      begin:              () => Promise<void>;
+      end:                () => void;
+      pause:              () => Window['webgazer'];
+      resume:             () => Window['webgazer'];
+      showPredictionPoints: (show: boolean) => Window['webgazer'];
+      showVideoPreview:     (show: boolean) => Window['webgazer'];
+    };
+  }
+}
+
+export class EyeTracker {
+  private anonymizer    = new GazeAnonymizer();
+  private isRunning     = false;
+  private sessionId     = '';
+  private frameBuffer:  { x: number; y: number; timestamp: number }[] = [];
+  private throttleTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(sessionId: string) {
+    this.sessionId = sessionId;
+  }
+
+  /**
+   * Attend que window.webgazer soit disponible (chargé via <script defer>).
+   * Timeout de 5 secondes.
+   */
+  private waitForWebGazer(): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (window.webgazer) { resolve(true); return; }
+
+      let attempts = 0;
+      const interval = setInterval(() => {
+        attempts++;
+        if (window.webgazer) {
+          clearInterval(interval);
+          resolve(true);
+        } else if (attempts >= 50) {   // 50 × 100ms = 5 secondes
+          clearInterval(interval);
+          logger.warn('EyeTracker', 'WebGazer non disponible après 5s');
+          resolve(false);
+        }
+      }, 100);
+    });
+  }
+
+  /**
+   * Demande la permission caméra via getUserMedia AVANT de lancer WebGazer.
+   * Cela déclenche le dialogue natif du navigateur.
+   * Retourne true si accordée, false si refusée.
+   */
+  private async requestCameraPermission(): Promise<boolean> {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      // Permission accordée — on libère immédiatement le stream
+      // (WebGazer va le reprendre lui-même via begin())
+      stream.getTracks().forEach(track => track.stop());
+      logger.info('EyeTracker', 'Permission caméra accordée');
+      return true;
+    } catch (err) {
+      const error = err as DOMException;
+      if (error.name === 'NotAllowedError') {
+        logger.warn('EyeTracker', 'Permission caméra refusée par l\'utilisateur');
+      } else if (error.name === 'NotFoundError') {
+        logger.warn('EyeTracker', 'Aucune caméra détectée sur cet appareil');
+      } else {
+        logger.error('EyeTracker', 'Erreur permission caméra', { error: error.message });
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Démarre le tracking oculaire.
+   * 1. Attend WebGazer
+   * 2. Demande la permission caméra (dialogue navigateur)
+   * 3. Lance WebGazer
+   * Si l'élève refuse, le système fonctionne avec des règles statiques.
+   */
+  async start(): Promise<boolean> {
+    if (this.isRunning) return true;
+
+    // Étape 1 : WebGazer chargé ?
+    const webgazerReady = await this.waitForWebGazer();
+    if (!webgazerReady) return false;
+
+    // Étape 2 : Demander la permission caméra explicitement
+    const hasPermission = await this.requestCameraPermission();
+    if (!hasPermission) return false;
+
+    // Étape 3 : Lancer WebGazer
+    try {
+      window.webgazer
+        .showPredictionPoints(false)
+        .showVideoPreview(false)
+        .setGazeListener((data, timestamp) => {
+          if (!data) return;
+          this.frameBuffer.push({ x: data.x, y: data.y, timestamp });
+        });
+
+      await window.webgazer.begin();
+      this.isRunning = true;
+
+      this.throttleTimer = setInterval(
+        () => this.processFrameBuffer(),
+        EYE_TRACKING_INTERVAL_MS
+      );
+
+      logger.info('EyeTracker', 'Tracking démarré', { sessionId: this.sessionId });
+      return true;
+
+    } catch (err) {
+      logger.error('EyeTracker', 'Erreur démarrage WebGazer', { error: String(err) });
+      return false;
+    }
+  }
+
+  private processFrameBuffer(): void {
+    if (this.frameBuffer.length === 0) return;
+
+    const frames = [...this.frameBuffer];
+    this.frameBuffer = [];
+
+    for (const frame of frames) {
+      const metrics = this.anonymizer.process(frame);
+      if (metrics) {
+        EventBus.emit('gaze:metrics', metrics, this.sessionId);
+      }
+    }
+  }
+
+  pause(): void {
+    if (window.webgazer) window.webgazer.pause();
+    logger.debug('EyeTracker', 'Tracking en pause');
+  }
+
+  resume(): void {
+    if (window.webgazer) window.webgazer.resume();
+    logger.debug('EyeTracker', 'Tracking repris');
+  }
+
+  stop(): void {
+    if (this.throttleTimer) clearInterval(this.throttleTimer);
+    if (window.webgazer)    window.webgazer.end();
+    this.frameBuffer = [];
+    this.anonymizer.resetSession();
+    this.isRunning = false;
+    logger.info('EyeTracker', 'Tracking arrêté, caméra libérée');
+  }
+
+  getStatus(): boolean {
+    return this.isRunning;
+  }
+}
