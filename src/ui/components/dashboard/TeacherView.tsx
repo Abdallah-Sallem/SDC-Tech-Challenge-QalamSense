@@ -27,10 +27,11 @@ type StudentStats = {
 type TeacherTab = 'overview' | 'texts' | 'students' | 'student-detail';
 
 interface StudentDetail {
-  profile: StudentProfile;
+  profile: StudentProfile | null;
   stats: StudentStats | null;
   sessions: ReadingSession[];
   loading: boolean;
+  notFound: boolean;
 }
 
 interface ClassStats {
@@ -142,6 +143,16 @@ export const TeacherView: FC<TeacherViewProps> = ({
   const [selectedStudentDetail, setSelectedStudentDetail] = useState<StudentDetail | null>(null);
 
   const loadStudentDetail = async (studentId: string) => {
+    // État de chargement immédiat
+    setSelectedStudentDetail({
+      profile: null,
+      stats: null,
+      sessions: [],
+      loading: true,
+      notFound: false,
+    });
+    setActiveTab('student-detail');
+
     try {
       const encryptor = new Encryptor();
       // 🔐 Utiliser FIXED_SALT (pas aléatoire) pour cohérence déchiffrement
@@ -158,19 +169,58 @@ export const TeacherView: FC<TeacherViewProps> = ({
         sessionRepo.findByStudent(studentId),
       ]);
 
-      if (profile) {
+      // Si le profil n'existe pas dans la DB chiffrée, chercher dans localStorage
+      if (!profile) {
+        const storedProfiles = localStorage.getItem('qs_student_profiles');
+        if (storedProfiles) {
+          try {
+            const profilesList = JSON.parse(storedProfiles);
+            const foundProfile = profilesList.find((p: StudentProfile) => p.id === studentId);
+            if (foundProfile) {
+              setSelectedStudentDetail({
+                profile: foundProfile,
+                stats,
+                sessions: sessions.sort((a, b) =>
+                  new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+                ),
+                loading: false,
+                notFound: false,
+              });
+              return;
+            }
+          } catch (e) {
+            console.warn('Erreur lecture profiles localStorage:', e);
+          }
+        }
+        // Élève non trouvé
         setSelectedStudentDetail({
-          profile,
-          stats,
-          sessions: sessions.sort((a, b) =>
-            new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-          ),
+          profile: null,
+          stats: null,
+          sessions: [],
           loading: false,
+          notFound: true,
         });
-        setActiveTab('student-detail');
+        return;
       }
+
+      setSelectedStudentDetail({
+        profile,
+        stats,
+        sessions: sessions.sort((a, b) =>
+          new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+        ),
+        loading: false,
+        notFound: false,
+      });
     } catch (err) {
       console.error('Erreur chargement élève:', err);
+      setSelectedStudentDetail({
+        profile: null,
+        stats: null,
+        sessions: [],
+        loading: false,
+        notFound: true,
+      });
     }
   };
 
@@ -193,7 +243,41 @@ export const TeacherView: FC<TeacherViewProps> = ({
     try {
       const pin = generatePIN();
       const id  = crypto.randomUUID();
+
+      // 1. Créer le compte d'authentification
       await authManager.createStudentAccount(id, studentName.trim(), pin);
+
+      // 2. Créer le profil élève dans la DB chiffrée
+      try {
+        const encryptor = new Encryptor();
+        await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
+        const db = new LocalDB(encryptor);
+        await db.open();
+        const profileRepo = new ProfileRepository(db);
+
+        await profileRepo.create({
+          name: studentName.trim(),
+          age: studentAge,
+          neurodivergenceTypes: ['unknown'], // Par défaut, non classifié
+          language: studentLanguage,
+          createdBy: 'teacher',
+        });
+      } catch (profileErr) {
+        console.warn('Impossible de créer le profil dans DB chiffrée, utilisation localStorage:', profileErr);
+        // Fallback : sauvegarder le profil dans localStorage
+        const storedProfiles = JSON.parse(localStorage.getItem('qs_student_profiles') || '[]');
+        storedProfiles.push({
+          id,
+          name: studentName.trim(),
+          age: studentAge,
+          neurodivergenceTypes: ['unknown'],
+          language: studentLanguage,
+          createdBy: 'teacher',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+        localStorage.setItem('qs_student_profiles', JSON.stringify(storedProfiles));
+      }
 
       const newStudent: CreatedStudent = {
         id,
@@ -218,12 +302,41 @@ export const TeacherView: FC<TeacherViewProps> = ({
     }
   };
 
-  const copyToClipboard = (student: CreatedStudent) => {
-    navigator.clipboard.writeText(
-      `Identifiant : ${student.id}\nPIN : ${student.pin}`
-    );
-    setCopiedId(student.id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const copyToClipboard = async (student: CreatedStudent) => {
+    const textToCopy = `Identifiant : ${student.id}\nPIN : ${student.pin}`;
+
+    try {
+      // Essayer d'abord avec l'API moderne
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(textToCopy);
+        setCopiedId(student.id);
+        setTimeout(() => setCopiedId(null), 2000);
+      } else {
+        // Fallback pour les navigateurs plus anciens
+        const textArea = document.createElement('textarea');
+        textArea.value = textToCopy;
+        textArea.style.position = 'fixed';
+        textArea.style.left = '-9999px';
+        textArea.style.top = '-9999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+
+        try {
+          document.execCommand('copy');
+          setCopiedId(student.id);
+          setTimeout(() => setCopiedId(null), 2000);
+        } catch (fallbackErr) {
+          console.error('Fallback copy failed:', fallbackErr);
+          alert(`Copier manuellement:\n${textToCopy}`);
+        } finally {
+          document.body.removeChild(textArea);
+        }
+      }
+    } catch (err) {
+      console.error('Erreur copie:', err);
+      alert(`Copier manuellement:\n${textToCopy}`);
+    }
   };
 
   const openAssign = (text: TeacherText) => {
@@ -277,7 +390,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
             <button style={tabStyle('students')}  onClick={() => setActiveTab('students')}>Mes élèves</button>
           </>
         )}
-        {activeTab === 'student-detail' && selectedStudentDetail && (
+        {activeTab === 'student-detail' && selectedStudentDetail && selectedStudentDetail.profile && (
           <span style={{ fontSize: '0.9rem', fontWeight: 500, color: '#085041' }}>
             📊 {selectedStudentDetail.profile.name}
           </span>
@@ -287,125 +400,171 @@ export const TeacherView: FC<TeacherViewProps> = ({
       {/* ── Dashboard élève ────────────────────────────────── */}
       {activeTab === 'student-detail' && selectedStudentDetail && (
         <div>
-          {/* En-tête élève */}
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.25rem',
-            padding: '0.875rem 1rem', background: '#F1EFE8', borderRadius: 12,
-          }}>
+          {/* État de chargement */}
+          {selectedStudentDetail.loading && (
             <div style={{
-              width: 40, height: 40, borderRadius: '50%', background: '#E1F5EE',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontWeight: 700, color: '#085041', fontSize: '1rem',
+              textAlign: 'center', padding: '3rem 1rem',
+              background: '#FAFAF8', borderRadius: 12,
+              border: '1px solid #E8E8E6', color: '#888780',
             }}>
-              {selectedStudentDetail.profile.name.charAt(0).toUpperCase()}
-            </div>
-            <div>
-              <h3 style={{ color: '#085041', fontWeight: 600, fontSize: '1rem', margin: 0 }}>
-                {selectedStudentDetail.profile.name}
-              </h3>
-              <p style={{ fontSize: '0.78rem', color: '#888780', margin: 0 }}>
-                {selectedStudentDetail.profile.age} ans · {selectedStudentDetail.profile.language === 'ar' ? 'Arabe' : 'Français'}
-              </p>
-            </div>
-          </div>
-
-          {/* Classification et Profil */}
-          {selectedStudentDetail.profile.classification && (
-            <div style={{
-              padding: '1rem 1.25rem',
-              background: classificationColor(selectedStudentDetail.profile.classification) + '15',
-              borderLeft: `4px solid ${classificationColor(selectedStudentDetail.profile.classification)}`,
-              borderRadius: '0 8px 8px 0',
-              marginBottom: '1.25rem',
-            }}>
-              <div style={{ marginBottom: '0.5rem' }}>
-                <span style={{
-                  fontSize: '0.85rem', padding: '4px 10px',
-                  background: classificationColor(selectedStudentDetail.profile.classification),
-                  color: '#fff', borderRadius: 20, fontWeight: 500,
-                  marginRight: 8, display: 'inline-block',
-                }}>
-                  {classificationLabel(selectedStudentDetail.profile.classification)}
-                </span>
-                <span style={{
-                  fontSize: '0.85rem', color: '#444441', display: 'inline-block',
-                }}>
-                  Niveau: {tierLabel(selectedStudentDetail.profile.classificationConfidence)}
-                </span>
-              </div>
-              {selectedStudentDetail.profile.neurodivergenceTypes && selectedStudentDetail.profile.neurodivergenceTypes.length > 0 && (
-                <div style={{ fontSize: '0.82rem', color: '#444441', marginTop: 4 }}>
-                  <strong>Profil connu:</strong> {neurodivergenceLabel(selectedStudentDetail.profile.neurodivergenceTypes)}
-                </div>
-              )}
+              <div style={{ fontSize: '2rem', marginBottom: '0.75rem' }}>⏳</div>
+              <div style={{ fontWeight: 500, fontSize: '0.9rem' }}>Chargement des données...</div>
             </div>
           )}
 
-          {/* Stats */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 10, marginBottom: '1.25rem' }}>
-            <div style={{ background: '#F1EFE8', borderRadius: 10, padding: '0.75rem', textAlign: 'center' }}>
-              <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Sessions</div>
-              <div style={{ fontSize: '1.3rem', fontWeight: 600, color: '#085041' }}>
-                {selectedStudentDetail.stats?.totalSessions ?? 0}
-              </div>
-            </div>
-            <div style={{ background: '#F1EFE8', borderRadius: 10, padding: '0.75rem', textAlign: 'center' }}>
-              <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Mots lus</div>
-              <div style={{ fontSize: '1.3rem', fontWeight: 600, color: '#085041' }}>
-                {(selectedStudentDetail.stats?.totalWordsRead ?? 0).toLocaleString('fr-FR')}
-              </div>
-            </div>
-          </div>
-
-          {/* Dernières sessions */}
-          {selectedStudentDetail.sessions.length > 0 ? (
-            <div>
-              <h4 style={{ fontSize: '0.9rem', fontWeight: 600, color: '#085041', marginBottom: 8 }}>
-                Dernières sessions
-              </h4>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {selectedStudentDetail.sessions.slice(0, 5).map((s, i) => (
-                  <div key={s.id} style={{
-                    padding: '0.75rem 1rem', background: '#F8F7F4',
-                    borderRadius: 8, border: '1px solid #E8E8E6',
-                  }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div>
-                        <div style={{ fontSize: '0.82rem', fontWeight: 500, color: '#085041' }}>
-                          Session {selectedStudentDetail.sessions.length - i}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: '#888780' }}>
-                          {new Date(s.startedAt).toLocaleDateString('fr-FR')}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.8rem', color: '#5F5E5A' }}>
-                          {s.wordsRead} mots
-                        </span>
-                        {s.classification && (
-                          <span style={{
-                            fontSize: '0.7rem', padding: '2px 8px',
-                            background: classificationColor(s.classification.classification) + '40',
-                            color: classificationColor(s.classification.classification),
-                            borderRadius: 20, fontWeight: 500,
-                          }}>
-                            {classificationLabel(s.classification.classification)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
+          {/* État non trouvé */}
+          {selectedStudentDetail.notFound && (
             <div style={{
-              textAlign: 'center', padding: '1.5rem',
-              background: '#FAFAF8', borderRadius: 12,
-              border: '1.5px dashed #D3D1C7', color: '#B4B2A9', fontSize: '0.875rem',
+              textAlign: 'center', padding: '2rem 1rem',
+              background: '#FEF2F2', borderRadius: 12,
+              border: '1px solid #FECACA', color: '#991B1B',
             }}>
-              Aucune session enregistrée
+              <div style={{ fontSize: '2rem', marginBottom: '0.75rem' }}>⚠️</div>
+              <div style={{ fontWeight: 600, fontSize: '0.95rem', marginBottom: '0.5rem' }}>
+                Données non disponibles
+              </div>
+              <div style={{ fontSize: '0.85rem', opacity: 0.9 }}>
+                Cet élève n'a pas encore effectué de session de lecture.
+                <br />Les statistiques seront disponibles après sa première lecture.
+              </div>
+              <button
+                onClick={() => { setActiveTab('students'); setSelectedStudentDetail(null); }}
+                style={{
+                  marginTop: '1rem', padding: '0.5rem 1rem',
+                  background: '#1D9E75', color: '#fff',
+                  border: 'none', borderRadius: 8,
+                  cursor: 'pointer', fontWeight: 500,
+                }}
+              >
+                Retour à la liste
+              </button>
             </div>
+          )}
+
+          {/* Contenu principal - seulement si profile existe et pas en chargement */}
+          {!selectedStudentDetail.loading && !selectedStudentDetail.notFound && selectedStudentDetail.profile && (
+            <>
+              {/* En-tête élève */}
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.25rem',
+                padding: '0.875rem 1rem', background: '#F1EFE8', borderRadius: 12,
+              }}>
+                <div style={{
+                  width: 40, height: 40, borderRadius: '50%', background: '#E1F5EE',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontWeight: 700, color: '#085041', fontSize: '1rem',
+                }}>
+                  {selectedStudentDetail.profile.name.charAt(0).toUpperCase()}
+                </div>
+                <div>
+                  <h3 style={{ color: '#085041', fontWeight: 600, fontSize: '1rem', margin: 0 }}>
+                    {selectedStudentDetail.profile.name}
+                  </h3>
+                  <p style={{ fontSize: '0.78rem', color: '#888780', margin: 0 }}>
+                    {selectedStudentDetail.profile.age} ans · {selectedStudentDetail.profile.language === 'ar' ? 'Arabe' : selectedStudentDetail.profile.language === 'mixed' ? 'Bilingue' : 'Français'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Classification et Profil */}
+              {selectedStudentDetail.profile.classification && (
+                <div style={{
+                  padding: '1rem 1.25rem',
+                  background: classificationColor(selectedStudentDetail.profile.classification) + '15',
+                  borderLeft: `4px solid ${classificationColor(selectedStudentDetail.profile.classification)}`,
+                  borderRadius: '0 8px 8px 0',
+                  marginBottom: '1.25rem',
+                }}>
+                  <div style={{ marginBottom: '0.5rem' }}>
+                    <span style={{
+                      fontSize: '0.85rem', padding: '4px 10px',
+                      background: classificationColor(selectedStudentDetail.profile.classification),
+                      color: '#fff', borderRadius: 20, fontWeight: 500,
+                      marginRight: 8, display: 'inline-block',
+                    }}>
+                      {classificationLabel(selectedStudentDetail.profile.classification)}
+                    </span>
+                    <span style={{
+                      fontSize: '0.85rem', color: '#444441', display: 'inline-block',
+                    }}>
+                      Niveau: {tierLabel(selectedStudentDetail.profile.classificationConfidence)}
+                    </span>
+                  </div>
+                  {selectedStudentDetail.profile.neurodivergenceTypes && selectedStudentDetail.profile.neurodivergenceTypes.length > 0 && (
+                    <div style={{ fontSize: '0.82rem', color: '#444441', marginTop: 4 }}>
+                      <strong>Profil connu:</strong> {neurodivergenceLabel(selectedStudentDetail.profile.neurodivergenceTypes)}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Stats */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 10, marginBottom: '1.25rem' }}>
+                <div style={{ background: '#F1EFE8', borderRadius: 10, padding: '0.75rem', textAlign: 'center' }}>
+                  <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Sessions</div>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 600, color: '#085041' }}>
+                    {selectedStudentDetail.stats?.totalSessions ?? 0}
+                  </div>
+                </div>
+                <div style={{ background: '#F1EFE8', borderRadius: 10, padding: '0.75rem', textAlign: 'center' }}>
+                  <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Mots lus</div>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 600, color: '#085041' }}>
+                    {(selectedStudentDetail.stats?.totalWordsRead ?? 0).toLocaleString('fr-FR')}
+                  </div>
+                </div>
+              </div>
+
+              {/* Dernières sessions */}
+              {selectedStudentDetail.sessions.length > 0 ? (
+                <div>
+                  <h4 style={{ fontSize: '0.9rem', fontWeight: 600, color: '#085041', marginBottom: 8 }}>
+                    Dernières sessions
+                  </h4>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {selectedStudentDetail.sessions.slice(0, 5).map((s, i) => (
+                      <div key={s.id} style={{
+                        padding: '0.75rem 1rem', background: '#F8F7F4',
+                        borderRadius: 8, border: '1px solid #E8E8E6',
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div>
+                            <div style={{ fontSize: '0.82rem', fontWeight: 500, color: '#085041' }}>
+                              Session {selectedStudentDetail.sessions.length - i}
+                            </div>
+                            <div style={{ fontSize: '0.75rem', color: '#888780' }}>
+                              {new Date(s.startedAt).toLocaleDateString('fr-FR')}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <span style={{ fontSize: '0.8rem', color: '#5F5E5A' }}>
+                              {s.wordsRead} mots
+                            </span>
+                            {s.classification && (
+                              <span style={{
+                                fontSize: '0.7rem', padding: '2px 8px',
+                                background: classificationColor(s.classification.classification) + '40',
+                                color: classificationColor(s.classification.classification),
+                                borderRadius: 20, fontWeight: 500,
+                              }}>
+                                {classificationLabel(s.classification.classification)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div style={{
+                  textAlign: 'center', padding: '1.5rem',
+                  background: '#FAFAF8', borderRadius: 12,
+                  border: '1.5px dashed #D3D1C7', color: '#B4B2A9', fontSize: '0.875rem',
+                }}>
+                  Aucune session enregistrée
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

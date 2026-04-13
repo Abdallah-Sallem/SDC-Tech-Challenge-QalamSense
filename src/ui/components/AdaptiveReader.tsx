@@ -22,6 +22,7 @@ interface AdaptiveReaderProps {
   text:          TeacherText;
   sessionId:     string;
   onSessionEnd?: (wordsRead: number, averageDifficulty: number) => void;
+  onExit?:       () => void;
   recommendedAdaptations?: Partial<AdaptationParams>;
   hasEyeConsent?: boolean;
 }
@@ -220,7 +221,7 @@ const EndScreen: React.FC<{
     )}
 
     <button
-      onClick={() => onSessionEnd(wordsRead)}
+      onClick={onExit}
       style={{
         width: '100%', padding: '0.875rem', background: '#1D9E75',
         color: '#fff', border: 'none', borderRadius: 12,
@@ -233,7 +234,7 @@ const EndScreen: React.FC<{
 );
 
 export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
-  profile, text, sessionId, onSessionEnd, recommendedAdaptations, hasEyeConsent,
+  profile, text, sessionId, onSessionEnd, onExit, recommendedAdaptations, hasEyeConsent,
 }) => {
   const containerRef = useRef<HTMLElement>(null);
   const startTimeRef = useRef<number>(0);
@@ -342,8 +343,8 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
       wordsRead={totalWords}
       elapsed={elapsed}
       reason={endReason}
-      onExit={onExit}
-      onSessionEnd={onSessionEnd || (() => {})}
+      onExit={onExit || (() => {})}
+      onSessionEnd={() => {}}
     />
   );
 

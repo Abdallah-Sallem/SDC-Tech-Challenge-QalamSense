@@ -183,7 +183,11 @@ export const Reader: React.FC<ReaderPageProps> = ({
     wordsRead: number,
     averageDifficulty: number
   ) => {
-    if (!repoRef.current || !profileRepoRef.current || !actualSessionIdRef.current) return;
+    // 🔒 Protection contre les appels multiples
+    if (!repoRef.current || !actualSessionIdRef.current) {
+      onExit();
+      return;
+    }
 
     setIsClassifying(true);
 
@@ -210,34 +214,42 @@ export const Reader: React.FC<ReaderPageProps> = ({
       // Sauvegarder la classification dans la session
       await repoRef.current.updateClassification(actualSessionIdRef.current, classificationResult);
 
-      // ── Étape 5 : Mettre à jour le profil élève ──────────────────────
-      // C'est cette mise à jour qui permet l'adaptation AUTOMATIQUE
-      // dans les sessions suivantes
-      const updatedProfile: Partial<StudentProfile> = {
-        classification: classificationResult.classification,
-        classificationConfidence: classificationResult.confidence,
-        adaptationThreshold: newThreshold,
-      };
+      // ── Étape 5 : Mettre à jour le profil élève (optionnel) ──────────
+      // Si la DB chiffrée n'est pas disponible, on continue quand même
+      if (profileRepoRef.current) {
+        const updatedProfile: Partial<StudentProfile> = {
+          classification: classificationResult.classification,
+          classificationConfidence: classificationResult.confidence,
+          adaptationThreshold: newThreshold,
+        };
 
-      await profileRepoRef.current.update(profile.id, updatedProfile);
+        try {
+          await profileRepoRef.current.update(profile.id, updatedProfile);
+        } catch (profileErr) {
+          console.warn('Reader: Profile update failed (non-critical):', profileErr);
+          // Sauvegarder dans localStorage comme fallback
+          try {
+            const localProfiles = JSON.parse(localStorage.getItem('qs_student_profiles') || '[]');
+            const idx = localProfiles.findIndex((p: StudentProfile) => p.id === profile.id);
+            if (idx >= 0) {
+              localProfiles[idx] = { ...localProfiles[idx], ...updatedProfile };
+              localStorage.setItem('qs_student_profiles', JSON.stringify(localProfiles));
+              console.info('📊 Profile saved to localStorage as fallback');
+            }
+          } catch (localErr) {
+            console.warn('Reader: localStorage fallback also failed:', localErr);
+          }
+        }
+      }
 
       // ── Émettre événement de classification ─────────────────────────
       EventBus.emit('session:classified', {
         sessionId: actualSessionIdRef.current,
         classification: classificationResult,
-        profileUpdate: updatedProfile,
       }, actualSessionIdRef.current);
 
       // ── Mettre à jour l'état local ──────────────────────────────────
       setClassification(classificationResult);
-
-      // Notifier le parent si besoin (pour navigation)
-      if (onProfileUpdated && profileRepoRef.current) {
-        const fullProfile = await profileRepoRef.current.findById(profile.id);
-        if (fullProfile) {
-          onProfileUpdated(fullProfile);
-        }
-      }
 
       // ── Log pour debugging ─────────────────────────────────────────
       console.info('📊 Session classified:', {
@@ -251,7 +263,7 @@ export const Reader: React.FC<ReaderPageProps> = ({
       console.error('Reader: Classification failed:', err);
     } finally {
       setIsClassifying(false);
-      // ✅ AUTO-EXIT après classification (pas d'attente utilisateur)
+      // ✅ AUTO-EXIT après classification (toujours appelé)
       onExit();
     }
   }, [profile.id, onExit]);
@@ -465,6 +477,7 @@ export const Reader: React.FC<ReaderPageProps> = ({
             text={text}
             sessionId={actualSessionIdRef.current}
             onSessionEnd={handleSessionEnd}
+            onExit={onExit}
             recommendedAdaptations={getRecommendedAdaptations()}
             hasEyeConsent={hasEyeConsent}
           />
