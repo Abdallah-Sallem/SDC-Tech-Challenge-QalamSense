@@ -14,6 +14,7 @@ import { ConsentManager }    from '../../../security/ConsentManager';
 import { SessionRepository } from '../../../storage/SessionRepository';
 import { LocalDB }           from '../../../storage/LocalDB';
 import { Encryptor }         from '../../../security/Encryptor';
+import { EventBus }          from '../../../core/event-bus/EventBus';
 import type { StudentProfile, ReadingSession } from '../../../shared/types';
 
 const LOCAL_DB_PASSWORD = 'qalam-sense-local-key';
@@ -531,6 +532,28 @@ export const ParentDashboard: FC<ParentDashboardProps> = ({
   const [linking,      setLinking]      = useState(false);
   const consentMgr = new ConsentManager();
 
+  // ✅ État pour mettre à jour les dashboards automatiquement
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+
+  // ✅ Écouter les événements de mise à jour du profil
+  useEffect(() => {
+    const unsubscribe = EventBus.on<StudentProfile>('profile:updated', (event) => {
+      console.info('[ParentDashboard] Profil mis à jour détecté:', event.payload.name);
+      // Mettre à jour la liste des enfants si le profil a changé
+      const updatedChild = children.find(c => c.id === event.payload.id);
+      if (updatedChild) {
+        // Marquer qu'une mise à jour est nécessaire
+        setNeedsRefresh(true);
+        // Rafraîchir automatiquement après un délai
+        setTimeout(() => setNeedsRefresh(false), 3000);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [children]);
+
   const handleLink = async () => {
     if (!childIdInput.trim()) return;
     setLinking(true); setLinkError('');
@@ -566,6 +589,28 @@ export const ParentDashboard: FC<ParentDashboardProps> = ({
       <p style={{ fontSize: '0.8rem', color: '#888780', marginBottom: '1.5rem' }}>
         Suivez les progrès de votre enfant
       </p>
+
+      {/* ✅ Notification de mise à jour automatique */}
+      {needsRefresh && (
+        <div style={{
+          background: '#E1F5EE',
+          border: '1px solid #1D9E75',
+          borderRadius: 8,
+          padding: '0.75rem 1rem',
+          marginBottom: '1rem',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          fontSize: '0.85rem',
+          color: '#085041',
+          animation: 'fadeIn 0.3s ease',
+        }}>
+          <span style={{ fontSize: '1rem' }}>🔄</span>
+          <span>
+            <strong>Nouvelle session terminée !</strong> Les données de votre enfant sont en cours de mise à jour.
+          </span>
+        </div>
+      )}
 
       {/* Lier un enfant */}
       <div style={{

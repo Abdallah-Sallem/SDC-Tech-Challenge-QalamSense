@@ -110,6 +110,8 @@ export interface ReadingSession {
   language:               ReadingLanguage;
   // ─── Classification de session (ajouté) ───────────────────────────────────
   classification?:        ClassificationOutput;
+  // ─── Parcours oculaire pour replay (optionnel) ────────────────────────────
+  gazeReplay?: { x: number; y: number; timestamp: number }[];
 }
 
 export type DifficultyLevel = 'facile' | 'moyen' | 'difficile';

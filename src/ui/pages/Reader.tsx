@@ -179,6 +179,9 @@ export const Reader: React.FC<ReaderPageProps> = ({
   }, [profile.id, text.id]);
 
   // ── Classification en fin de session ────────────────────────────────────
+  // Pour replay : stocker le parcours oculaire
+  const [gazeReplay, setGazeReplay] = useState<{ x: number; y: number; timestamp: number }[]>([]);
+
   const handleSessionEnd = useCallback(async (
     wordsRead: number,
     averageDifficulty: number
@@ -209,6 +212,7 @@ export const Reader: React.FC<ReaderPageProps> = ({
         endedAt: new Date(),
         wordsRead,
         averageDifficultyLevel: averageDifficulty,
+        gazeReplay,
       });
 
       // Sauvegarder la classification dans la session
@@ -480,6 +484,8 @@ export const Reader: React.FC<ReaderPageProps> = ({
             onExit={onExit}
             recommendedAdaptations={getRecommendedAdaptations()}
             hasEyeConsent={hasEyeConsent}
+            // Pour replay : récupérer le parcours oculaire
+            onGazeReplayUpdate={setGazeReplay}
           />
         )}
       </div>

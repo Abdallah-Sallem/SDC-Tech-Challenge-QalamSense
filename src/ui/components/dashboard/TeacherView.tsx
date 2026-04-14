@@ -1,6 +1,7 @@
 import { useState, FC, useEffect } from 'react';
 import { Charts }            from './Charts';
 import { TextUpload }        from './TextUpload';
+import { GazeReplayModal }   from './GazeReplayModal';
 import { SessionRepository } from '../../../storage/SessionRepository';
 import { ProfileRepository } from '../../../storage/ProfileRepository';
 import { LocalDB }           from '../../../storage/LocalDB';
@@ -137,11 +138,30 @@ export const TeacherView: FC<TeacherViewProps> = ({
   const [copiedId,         setCopiedId]         = useState<string | null>(null);
 
   const [assigningText,     setAssigningText]    = useState<TeacherText | null>(null);
+  // Pour la modale de replay
+  const [replayModal, setReplayModal] = useState<{ open: boolean; session: ReadingSession | null }>({ open: false, session: null });
   const [selectedStudents,  setSelectedStudents] = useState<string[]>([]);
 
   // Dashboard par élève
   const [selectedStudentDetail, setSelectedStudentDetail] = useState<StudentDetail | null>(null);
 
+  // Rafraîchit le dashboard quand une session est classifiée ou terminée
+  useEffect(() => {
+    const refreshDashboard = () => {
+      // Si un élève est sélectionné, recharge ses détails
+      if (selectedStudentDetail && selectedStudentDetail.profile) {
+        loadStudentDetail(selectedStudentDetail.profile.id);
+      }
+      // Sinon, forcer un refresh général (ex: recharger la liste, stats, etc.)
+      // Ici, tu peux ajouter d'autres actions si besoin
+    };
+    window.EventBus?.on?.('session:classified', refreshDashboard);
+    window.EventBus?.on?.('session:end', refreshDashboard);
+    return () => {
+      window.EventBus?.off?.('session:classified', refreshDashboard);
+      window.EventBus?.off?.('session:end', refreshDashboard);
+    };
+  }, [selectedStudentDetail]);
   const loadStudentDetail = async (studentId: string) => {
     // État de chargement immédiat
     setSelectedStudentDetail({
@@ -549,11 +569,32 @@ export const TeacherView: FC<TeacherViewProps> = ({
                                 {classificationLabel(s.classification.classification)}
                               </span>
                             )}
+                            {/* Bouton Replay si gazeReplay présent */}
+                            {s.gazeReplay && s.gazeReplay.length > 0 && (
+                              <button
+                                style={{
+                                  marginLeft: 8, background: '#1D9E75', color: '#fff', border: 'none', borderRadius: 6,
+                                  padding: '4px 12px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500
+                                }}
+                                onClick={() => setReplayModal({ open: true, session: s })}
+                              >
+                                ▶️ Replay
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
                     ))}
                   </div>
+                  {/* Modale de replay */}
+                  {replayModal.open && replayModal.session && (
+                    <GazeReplayModal
+                      open={replayModal.open}
+                      onClose={() => setReplayModal({ open: false, session: null })}
+                      text={texts.find(t => t.id === replayModal.session!.textId) || { content: '', id: '', teacherId: '', title: '', targetAge: 0, language: 'fr' }}
+                      gazeReplay={replayModal.session.gazeReplay || []}
+                    />
+                  )}
                 </div>
               ) : (
                 <div style={{

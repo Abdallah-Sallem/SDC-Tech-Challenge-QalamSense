@@ -1,3 +1,4 @@
+import { EventBus } from './core/event-bus/EventBus';
 import { useState, useEffect, FC } from 'react';
 import { Login }           from './ui/pages/Login';
 import { Home }            from './ui/pages/Home';
@@ -50,6 +51,18 @@ export const App: FC = () => {
   const [activeText,    setText]         = useState<TeacherText | null>(null);
   const [teacherTexts,  setTeacherTexts] = useState<TeacherText[]>(() => loadFromStorage(STORAGE_TEXTS));
 
+  // Abonnement global pour retour à la page d'accueil après une session
+  useEffect(() => {
+    const handleSessionEndOrClassified = () => {
+      setPage('home');
+    };
+    EventBus.on('session:end', handleSessionEndOrClassified);
+    EventBus.on('session:classified', handleSessionEndOrClassified);
+    return () => {
+      EventBus.off('session:end', handleSessionEndOrClassified);
+      EventBus.off('session:classified', handleSessionEndOrClassified);
+    };
+  }, []);
   useEffect(() => { saveToStorage(STORAGE_TEXTS,    teacherTexts); }, [teacherTexts]);
   useEffect(() => { saveToStorage(STORAGE_PROFILES, profiles);     }, [profiles]);
 

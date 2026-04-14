@@ -1,3 +1,5 @@
+
+
 /**
  * AdaptiveReader.tsx
  * CORRECTIONS :
@@ -25,6 +27,8 @@ interface AdaptiveReaderProps {
   onExit?:       () => void;
   recommendedAdaptations?: Partial<AdaptationParams>;
   hasEyeConsent?: boolean;
+  // Ajout pour replay
+  onGazeReplayUpdate?: (gaze: { x: number; y: number; timestamp: number }[]) => void;
 }
 
 // ── Durée max selon l'âge ─────────────────────────────────────────────────────
@@ -70,15 +74,23 @@ function splitSyllablesFr(word: string): string[] {
 
 const SYLLABLE_COLORS = ['#1D5FA5', '#8B2A8B'];
 
-const Word: React.FC<{ word: string; isDyslexic: boolean; isRTL: boolean }> = ({
-  word, isDyslexic, isRTL,
-}) => {
+
+// Ajout du curseur visuel sur le mot regardé
+const Word: React.FC<{
+  word: string;
+  isDyslexic: boolean;
+  isRTL: boolean;
+  isActive?: boolean;
+}> = ({ word, isDyslexic, isRTL, isActive }) => {
   const isAlpha = /\p{L}/u.test(word);
-  if (!isDyslexic || !isAlpha) return <span>{word}</span>;
+  const style = isActive
+    ? { background: '#FDE68A', borderRadius: 4, padding: '0 2px', transition: 'background 0.2s' }
+    : undefined;
+  if (!isDyslexic || !isAlpha) return <span style={style}>{word}</span>;
   const syllables = isRTL ? [word] : splitSyllablesFr(word);
-  if (syllables.length <= 1) return <span>{word}</span>;
+  if (syllables.length <= 1) return <span style={style}>{word}</span>;
   return (
-    <span>
+    <span style={style}>
       {syllables.map((syl, i) => (
         <span key={i} style={{ color: SYLLABLE_COLORS[i % 2], fontWeight: 500 }}>{syl}</span>
       ))}
@@ -86,28 +98,40 @@ const Word: React.FC<{ word: string; isDyslexic: boolean; isRTL: boolean }> = ({
   );
 };
 
+
+// Ajout du suivi oculaire : on passe l'index du mot regardé
 const ReadingParagraph: React.FC<{
-  text: string; isDyslexic: boolean; isRTL: boolean; isActive: boolean;
-}> = ({ text, isDyslexic, isRTL, isActive }) => (
-  <p style={{
-    marginBottom:  'var(--qs-paragraph-spacing, 1em)',
-    padding:       '4px 8px 4px 6px',
-    borderRadius:  6,
-    background:    isActive ? 'rgba(29,158,117,0.07)' : 'transparent',
-    borderLeft:    isActive ? '3px solid #1D9E75' : '3px solid transparent',
-    transition:    'background 0.3s, border-color 0.3s',
-    cursor:        'pointer',
-    lineHeight:    'var(--qs-line-height)',
-    wordSpacing:   'var(--qs-word-spacing)',
-    letterSpacing: 'var(--qs-letter-spacing)',
-  }}>
-    {text.split(/(\s+)/).map((token, i) =>
-      /^\s+$/.test(token)
-        ? <span key={i}>{token}</span>
-        : <Word key={i} word={token} isDyslexic={isDyslexic} isRTL={isRTL} />
-    )}
-  </p>
-);
+  text: string;
+  isDyslexic: boolean;
+  isRTL: boolean;
+  isActive: boolean;
+  gazeWordIdx?: number;
+}> = ({ text, isDyslexic, isRTL, isActive, gazeWordIdx }) => {
+  const tokens = text.split(/(\s+)/);
+  let wordIdx = 0;
+  return (
+    <p style={{
+      marginBottom:  'var(--qs-paragraph-spacing, 1em)',
+      padding:       '4px 8px 4px 6px',
+      borderRadius:  6,
+      background:    isActive ? 'rgba(29,158,117,0.07)' : 'transparent',
+      borderLeft:    isActive ? '3px solid #1D9E75' : '3px solid transparent',
+      transition:    'background 0.3s, border-color 0.3s',
+      cursor:        'pointer',
+      lineHeight:    'var(--qs-line-height)',
+      wordSpacing:   'var(--qs-word-spacing)',
+      letterSpacing: 'var(--qs-letter-spacing)',
+    }}>
+      {tokens.map((token, i) => {
+        if (/^\s+$/.test(token)) return <span key={i}>{token}</span>;
+        const isActiveWord = gazeWordIdx === wordIdx;
+        const el = <Word key={i} word={token} isDyslexic={isDyslexic} isRTL={isRTL} isActive={isActiveWord} />;
+        wordIdx++;
+        return el;
+      })}
+    </p>
+  );
+};
 
 // ── Écran démarrage ───────────────────────────────────────────────────────────
 const StartScreen: React.FC<{
@@ -233,18 +257,57 @@ const EndScreen: React.FC<{
   </div>
 );
 
+
 export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   profile, text, sessionId, onSessionEnd, onExit, recommendedAdaptations, hasEyeConsent,
+  onGazeReplayUpdate,
 }) => {
   const containerRef = useRef<HTMLElement>(null);
   const startTimeRef = useRef<number>(0);
 
+
+  // Découpage du texte AVANT tout hook qui l'utilise
+  const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
+  // Nombre de mots dans les paragraphes validés (<= activePara)
+  const [activePara, setActivePara] = useState(0);
+  const wordsRead = paragraphs.slice(0, activePara + 1).join(' ').split(/\s+/).filter(Boolean).length;
+
+  // Enregistrement du parcours oculaire pour replay
+  const [gazeReplay, setGazeReplay] = useState<{ x: number; y: number; timestamp: number }[]>([]);
+  // Expose le parcours oculaire à l'extérieur si demandé
+  useEffect(() => {
+    if (typeof onGazeReplayUpdate === 'function') {
+      onGazeReplayUpdate(gazeReplay);
+    }
+  }, [gazeReplay, onGazeReplayUpdate]);
+
   const [started,    setStarted]    = useState(false);
   const [ended,      setEnded]      = useState(false);
   const [endReason,  setEndReason]  = useState<'completed' | 'timeout'>('completed');
-  const [activePara, setActivePara] = useState(0);
   const [elapsed,    setElapsed]    = useState(0);
+
   const [averageDifficulty, setAverageDifficulty] = useState(0);
+  // Ajout pourcentage de texte lu
+  const [progressPercent, setProgressPercent] = useState(0);
+  // Badge/encouragement
+  const [showBadge, setShowBadge] = useState(false);
+  // Feedback audio
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Calcul du pourcentage de texte lu
+  useEffect(() => {
+    const percent = Math.round(((activePara + 1) / paragraphs.length) * 100);
+    setProgressPercent(percent);
+    // Badge si X mots lus (ex: 100)
+    if (!showBadge && wordsRead >= 100) setShowBadge(true);
+  }, [activePara, paragraphs.length, wordsRead, showBadge]);
+
+  // Feedback audio à la fin d’un paragraphe
+  useEffect(() => {
+    if (activePara > 0 && audioRef.current) {
+      audioRef.current.play().catch(() => {});
+    }
+  }, [activePara]);
 
   const maxDuration = getMaxDuration(profile.age);
 
@@ -258,8 +321,7 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     profile.id, sessionId, profile);
   const { direction, isRTL, updateForText } = useBilingual(text.content);
 
-  const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
-  const totalWords = text.content.split(/\s+/).length;
+  // (déjà déclaré plus haut)
 
   // ── Appliquer les adaptations recommandées au démarrage ──────────────────
   useEffect(() => {
@@ -340,7 +402,7 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   if (ended) return (
     <EndScreen
       profile={profile}
-      wordsRead={totalWords}
+      wordsRead={wordsRead}
       elapsed={elapsed}
       reason={endReason}
       onExit={onExit || (() => {})}
@@ -355,6 +417,26 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     <div style={{ position: 'relative' }}>
       <AdaptationIndicator isActive={adapterActive && !!currentParams} />
       <ReadingProgress textLength={text.content.length} containerRef={containerRef} />
+
+      {/* Pourcentage de texte lu */}
+      <div style={{
+        position: 'absolute', top: 10, right: 20, background: '#fff',
+        borderRadius: 8, padding: '0.4em 1em', fontSize: '0.9em', color: '#1D9E75',
+        boxShadow: '0 1px 4px #0001', fontWeight: 600, zIndex: 10,
+      }}>
+        {progressPercent}% lu
+      </div>
+
+      {/* Badge/encouragement */}
+      {showBadge && (
+        <div style={{
+          position: 'absolute', top: 60, right: 20, background: '#F8F7F4',
+          borderRadius: 12, padding: '0.7em 1.2em', fontSize: '1.1em', color: '#8B2A8B',
+          fontWeight: 700, boxShadow: '0 2px 8px #0002', zIndex: 10,
+        }}>
+          🏅 Bravo ! Tu as lu plus de 100 mots !
+        </div>
+      )}
 
       {/* Timer */}
       <div style={{
@@ -408,9 +490,12 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
               isDyslexic={isDyslexic}
               isRTL={isRTL}
               isActive={i === activePara}
+              gazeWordIdx={i === activePara ? gazeWordIdx : undefined}
             />
           </div>
         ))}
+        {/* Audio feedback à la fin d’un paragraphe */}
+        <audio ref={audioRef} src="/audio/success-chime.mp3" preload="auto" />
       </article>
 
       {/* Navigation */}
