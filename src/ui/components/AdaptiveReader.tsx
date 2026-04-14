@@ -1,5 +1,3 @@
-
-
 /**
  * AdaptiveReader.tsx
  * CORRECTIONS :
@@ -27,8 +25,7 @@ interface AdaptiveReaderProps {
   onExit?:       () => void;
   recommendedAdaptations?: Partial<AdaptationParams>;
   hasEyeConsent?: boolean;
-  // Ajout pour replay
-  onGazeReplayUpdate?: (gaze: { x: number; y: number; timestamp: number }[]) => void;
+  isSaving?:     boolean;
 }
 
 // ── Durée max selon l'âge ─────────────────────────────────────────────────────
@@ -74,23 +71,15 @@ function splitSyllablesFr(word: string): string[] {
 
 const SYLLABLE_COLORS = ['#1D5FA5', '#8B2A8B'];
 
-
-// Ajout du curseur visuel sur le mot regardé
-const Word: React.FC<{
-  word: string;
-  isDyslexic: boolean;
-  isRTL: boolean;
-  isActive?: boolean;
-}> = ({ word, isDyslexic, isRTL, isActive }) => {
+const Word: React.FC<{ word: string; isDyslexic: boolean; isRTL: boolean }> = ({
+  word, isDyslexic, isRTL,
+}) => {
   const isAlpha = /\p{L}/u.test(word);
-  const style = isActive
-    ? { background: '#FDE68A', borderRadius: 4, padding: '0 2px', transition: 'background 0.2s' }
-    : undefined;
-  if (!isDyslexic || !isAlpha) return <span style={style}>{word}</span>;
+  if (!isDyslexic || !isAlpha) return <span>{word}</span>;
   const syllables = isRTL ? [word] : splitSyllablesFr(word);
-  if (syllables.length <= 1) return <span style={style}>{word}</span>;
+  if (syllables.length <= 1) return <span>{word}</span>;
   return (
-    <span style={style}>
+    <span>
       {syllables.map((syl, i) => (
         <span key={i} style={{ color: SYLLABLE_COLORS[i % 2], fontWeight: 500 }}>{syl}</span>
       ))}
@@ -98,40 +87,28 @@ const Word: React.FC<{
   );
 };
 
-
-// Ajout du suivi oculaire : on passe l'index du mot regardé
 const ReadingParagraph: React.FC<{
-  text: string;
-  isDyslexic: boolean;
-  isRTL: boolean;
-  isActive: boolean;
-  gazeWordIdx?: number;
-}> = ({ text, isDyslexic, isRTL, isActive, gazeWordIdx }) => {
-  const tokens = text.split(/(\s+)/);
-  let wordIdx = 0;
-  return (
-    <p style={{
-      marginBottom:  'var(--qs-paragraph-spacing, 1em)',
-      padding:       '4px 8px 4px 6px',
-      borderRadius:  6,
-      background:    isActive ? 'rgba(29,158,117,0.07)' : 'transparent',
-      borderLeft:    isActive ? '3px solid #1D9E75' : '3px solid transparent',
-      transition:    'background 0.3s, border-color 0.3s',
-      cursor:        'pointer',
-      lineHeight:    'var(--qs-line-height)',
-      wordSpacing:   'var(--qs-word-spacing)',
-      letterSpacing: 'var(--qs-letter-spacing)',
-    }}>
-      {tokens.map((token, i) => {
-        if (/^\s+$/.test(token)) return <span key={i}>{token}</span>;
-        const isActiveWord = gazeWordIdx === wordIdx;
-        const el = <Word key={i} word={token} isDyslexic={isDyslexic} isRTL={isRTL} isActive={isActiveWord} />;
-        wordIdx++;
-        return el;
-      })}
-    </p>
-  );
-};
+  text: string; isDyslexic: boolean; isRTL: boolean; isActive: boolean;
+}> = ({ text, isDyslexic, isRTL, isActive }) => (
+  <p style={{
+    marginBottom:  'var(--qs-paragraph-spacing, 1em)',
+    padding:       '4px 8px 4px 6px',
+    borderRadius:  6,
+    background:    isActive ? 'rgba(29,158,117,0.07)' : 'transparent',
+    borderLeft:    isActive ? '3px solid #1D9E75' : '3px solid transparent',
+    transition:    'background 0.3s, border-color 0.3s',
+    cursor:        'pointer',
+    lineHeight:    'var(--qs-line-height)',
+    wordSpacing:   'var(--qs-word-spacing)',
+    letterSpacing: 'var(--qs-letter-spacing)',
+  }}>
+    {text.split(/(\s+)/).map((token, i) =>
+      /^\s+$/.test(token)
+        ? <span key={i}>{token}</span>
+        : <Word key={i} word={token} isDyslexic={isDyslexic} isRTL={isRTL} />
+    )}
+  </p>
+);
 
 // ── Écran démarrage ───────────────────────────────────────────────────────────
 const StartScreen: React.FC<{
@@ -199,115 +176,124 @@ const EndScreen: React.FC<{
   wordsRead:    number;
   elapsed:      number;
   reason:       'completed' | 'timeout';
+  isSaving?:    boolean;
   onExit:       () => void;
   onSessionEnd: (wordsRead: number) => void;
-}> = ({ profile, wordsRead, elapsed, reason, onExit, onSessionEnd }) => (
-  <div style={{ textAlign: 'center', padding: '4rem 2rem', maxWidth: 480, margin: '0 auto' }}>
-    <div style={{
-      width: 80, height: 80, borderRadius: '50%', background: '#E1F5EE',
-      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: 40, marginBottom: '1.5rem',
-    }}>
-      {reason === 'completed' ? '🎉' : '⏰'}
-    </div>
+}> = ({ profile, wordsRead, elapsed, reason, isSaving = false, onExit, onSessionEnd }) => {
+  // État local pour le compte à rebours
+  const [countdown, setCountdown] = useState(5);
 
-    <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: '#085041', marginBottom: '0.5rem' }}>
-      {reason === 'completed' ? `Bravo ${profile.name} !` : 'Temps écoulé !'}
-    </h2>
+  // Compte à rebours
+  useEffect(() => {
+    if (isSaving) {
+      // Pendant la sauvegarde, ne pas montrer le compte à rebours
+      setCountdown(5);
+      return;
+    }
+    // Démarrer le compte à rebours quand la sauvegarde est terminée
+    if (countdown > 0) {
+      const timer = setTimeout(() => setCountdown(c => c - 1), 1000);
+      return () => clearTimeout(timer);
+    } else {
+      // Retour automatique quand le compte à rebours atteint 0
+      onExit();
+    }
+  }, [isSaving, countdown, onExit]);
 
-    <p style={{ color: '#888780', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.6 }}>
-      {reason === 'completed'
-        ? 'Tu as lu tout le texte. Excellent travail !'
-        : `Tu as lu pendant ${formatTime(elapsed)}. Il est temps de faire une pause !`}
-    </p>
-
-    {/* Stats */}
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 12, marginBottom: '2rem' }}>
-      {[
-        { label: 'Mots lus',        value: String(wordsRead) },
-        { label: 'Temps de lecture', value: formatTime(elapsed) },
-      ].map(stat => (
-        <div key={stat.label} style={{ background: '#F1EFE8', borderRadius: 12, padding: '1rem' }}>
-          <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>{stat.label}</div>
-          <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#085041' }}>{stat.value}</div>
-        </div>
-      ))}
-    </div>
-
-    {reason === 'timeout' && (
+  return (
+    <div style={{ textAlign: 'center', padding: '4rem 2rem', maxWidth: 480, margin: '0 auto' }}>
       <div style={{
-        padding: '0.75rem 1rem', background: '#FFF8E7',
-        borderRadius: 10, fontSize: '0.82rem', color: '#633806',
-        marginBottom: '1.5rem', lineHeight: 1.5,
+        width: 80, height: 80, borderRadius: '50%', background: '#E1F5EE',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: 40, marginBottom: '1.5rem',
       }}>
-        ☕ Prends une pause de 5-10 minutes avant de continuer.
+        {reason === 'completed' ? '🎉' : '⏰'}
       </div>
-    )}
 
-    <button
-      onClick={onExit}
-      style={{
-        width: '100%', padding: '0.875rem', background: '#1D9E75',
-        color: '#fff', border: 'none', borderRadius: 12,
-        fontSize: '1rem', fontWeight: 600, cursor: 'pointer',
-      }}
-    >
-      Retour à l'accueil
-    </button>
-  </div>
-);
+      <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: '#085041', marginBottom: '0.5rem' }}>
+        {reason === 'completed' ? `Bravo ${profile.name} !` : 'Temps écoulé !'}
+      </h2>
 
+      <p style={{ color: '#888780', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.6 }}>
+        {reason === 'completed'
+          ? 'Tu as lu tout le texte. Excellent travail !'
+          : `Tu as lu pendant ${formatTime(elapsed)}. Il est temps de faire une pause !`}
+      </p>
+
+      {/* Stats */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 12, marginBottom: '2rem' }}>
+        {[
+          { label: 'Mots lus',        value: String(wordsRead) },
+          { label: 'Temps de lecture', value: formatTime(elapsed) },
+        ].map(stat => (
+          <div key={stat.label} style={{ background: '#F1EFE8', borderRadius: 12, padding: '1rem' }}>
+            <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>{stat.label}</div>
+            <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#085041' }}>{stat.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Indicateur de sauvegarde */}
+      {isSaving ? (
+        <div style={{
+          padding: '1rem', background: '#E8F4FD',
+          borderRadius: 12, marginBottom: '1rem',
+          border: '1px solid #B8D4E8',
+        }}>
+          <div style={{ fontSize: '1.2rem', marginBottom: '0.5rem' }}>⏳</div>
+          <div style={{ fontSize: '0.9rem', color: '#1A6B9A', fontWeight: 500 }}>
+            Analyse en cours...
+          </div>
+          <div style={{ fontSize: '0.8rem', color: '#5F8FAA', marginTop: '0.25rem' }}>
+            Le système adapte les paramètres pour tes prochaines lectures
+          </div>
+        </div>
+      ) : null}
+
+      {/* Message de pause pour timeout */}
+      {reason === 'timeout' && (
+        <div style={{
+          padding: '0.75rem 1rem', background: '#FFF8E7',
+          borderRadius: 10, fontSize: '0.82rem', color: '#633806',
+          marginBottom: '1rem', lineHeight: 1.5,
+        }}>
+          ☕ Prends une pause de 5-10 minutes avant de continuer.
+        </div>
+      )}
+
+      {/* Bouton retour - toujours visible */}
+      <button
+        onClick={onExit}
+        style={{
+          width: '100%', padding: '0.875rem', background: '#1D9E75',
+          color: '#fff', border: 'none', borderRadius: 12,
+          fontSize: '1rem', fontWeight: 600, cursor: 'pointer',
+        }}
+      >
+        Retour à l'accueil{isSaving ? '' : ` (${countdown}s)`}
+      </button>
+
+      {!isSaving && countdown > 0 && (
+        <p style={{ fontSize: '0.75rem', color: '#B4B2A9', marginTop: '0.5rem' }}>
+          Retour automatique dans {countdown} secondes
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
-  profile, text, sessionId, onSessionEnd, onExit, recommendedAdaptations, hasEyeConsent,
-  onGazeReplayUpdate,
+  profile, text, sessionId, onSessionEnd, onExit, recommendedAdaptations, hasEyeConsent, isSaving = false,
 }) => {
   const containerRef = useRef<HTMLElement>(null);
   const startTimeRef = useRef<number>(0);
 
-
-  // Découpage du texte AVANT tout hook qui l'utilise
-  const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
-  // Nombre de mots dans les paragraphes validés (<= activePara)
-  const [activePara, setActivePara] = useState(0);
-  const wordsRead = paragraphs.slice(0, activePara + 1).join(' ').split(/\s+/).filter(Boolean).length;
-
-  // Enregistrement du parcours oculaire pour replay
-  const [gazeReplay, setGazeReplay] = useState<{ x: number; y: number; timestamp: number }[]>([]);
-  // Expose le parcours oculaire à l'extérieur si demandé
-  useEffect(() => {
-    if (typeof onGazeReplayUpdate === 'function') {
-      onGazeReplayUpdate(gazeReplay);
-    }
-  }, [gazeReplay, onGazeReplayUpdate]);
-
   const [started,    setStarted]    = useState(false);
   const [ended,      setEnded]      = useState(false);
   const [endReason,  setEndReason]  = useState<'completed' | 'timeout'>('completed');
+  const [activePara, setActivePara] = useState(0);
   const [elapsed,    setElapsed]    = useState(0);
-
   const [averageDifficulty, setAverageDifficulty] = useState(0);
-  // Ajout pourcentage de texte lu
-  const [progressPercent, setProgressPercent] = useState(0);
-  // Badge/encouragement
-  const [showBadge, setShowBadge] = useState(false);
-  // Feedback audio
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
-  // Calcul du pourcentage de texte lu
-  useEffect(() => {
-    const percent = Math.round(((activePara + 1) / paragraphs.length) * 100);
-    setProgressPercent(percent);
-    // Badge si X mots lus (ex: 100)
-    if (!showBadge && wordsRead >= 100) setShowBadge(true);
-  }, [activePara, paragraphs.length, wordsRead, showBadge]);
-
-  // Feedback audio à la fin d’un paragraphe
-  useEffect(() => {
-    if (activePara > 0 && audioRef.current) {
-      audioRef.current.play().catch(() => {});
-    }
-  }, [activePara]);
 
   const maxDuration = getMaxDuration(profile.age);
 
@@ -321,7 +307,8 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     profile.id, sessionId, profile);
   const { direction, isRTL, updateForText } = useBilingual(text.content);
 
-  // (déjà déclaré plus haut)
+  const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
+  const totalWords = text.content.split(/\s+/).length;
 
   // ── Appliquer les adaptations recommandées au démarrage ──────────────────
   useEffect(() => {
@@ -330,22 +317,17 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     }
   }, [started, sessionId, recommendedAdaptations]);
 
-  // Timer
-  useEffect(() => {
-    if (!started || ended) return;
-    const interval = setInterval(() => {
-      const el = Date.now() - startTimeRef.current;
-      setElapsed(el);
-      if (el >= maxDuration) handleEnd('timeout');
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [started, ended, maxDuration]);
-
+  // ── Callbacks ─────────────────────────────────────────────────────────────
+  // IMPORTANT: Défini AVANT les useEffect pour éviter "totalWords is not defined"
   const handleEnd = useCallback((reason: 'completed' | 'timeout') => {
     if (ended) return;
     setEnded(true);
     setEndReason(reason);
-    onSessionEnd?.(totalWords, averageDifficulty);
+    // Délai pour permettre à l'UI de se mettre à jour avant l'appel callback
+    // Cela évite le crash "removeChild" lors du démontage React
+    setTimeout(() => {
+      onSessionEnd?.(totalWords, averageDifficulty);
+    }, 100);
   }, [ended, onSessionEnd, totalWords, averageDifficulty]);
 
   const handleStart = useCallback(async () => {
@@ -365,6 +347,19 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
 
   const goPrev = useCallback(() => setActivePara(p => Math.max(p - 1, 0)), []);
 
+  // Timer
+  useEffect(() => {
+    if (!started || ended) return;
+    const interval = setInterval(() => {
+      const el = Date.now() - startTimeRef.current;
+      setElapsed(el);
+      if (el >= maxDuration) handleEnd('timeout');
+    }, 1000);
+    return () => {
+      clearInterval(interval);
+    };
+  }, [started, ended, maxDuration, handleEnd]);
+
   useEffect(() => {
     if (!started || ended) return;
     const handler = (e: KeyboardEvent) => {
@@ -372,7 +367,9 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
       if (e.key === 'ArrowUp'   || e.key === 'ArrowLeft')  goPrev();
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
+    return () => {
+      window.removeEventListener('keydown', handler);
+    };
   }, [started, ended, goNext, goPrev]);
 
   const readerStyle: React.CSSProperties = {
@@ -402,9 +399,10 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   if (ended) return (
     <EndScreen
       profile={profile}
-      wordsRead={wordsRead}
+      wordsRead={totalWords}
       elapsed={elapsed}
       reason={endReason}
+      isSaving={isSaving}
       onExit={onExit || (() => {})}
       onSessionEnd={() => {}}
     />
@@ -417,26 +415,6 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     <div style={{ position: 'relative' }}>
       <AdaptationIndicator isActive={adapterActive && !!currentParams} />
       <ReadingProgress textLength={text.content.length} containerRef={containerRef} />
-
-      {/* Pourcentage de texte lu */}
-      <div style={{
-        position: 'absolute', top: 10, right: 20, background: '#fff',
-        borderRadius: 8, padding: '0.4em 1em', fontSize: '0.9em', color: '#1D9E75',
-        boxShadow: '0 1px 4px #0001', fontWeight: 600, zIndex: 10,
-      }}>
-        {progressPercent}% lu
-      </div>
-
-      {/* Badge/encouragement */}
-      {showBadge && (
-        <div style={{
-          position: 'absolute', top: 60, right: 20, background: '#F8F7F4',
-          borderRadius: 12, padding: '0.7em 1.2em', fontSize: '1.1em', color: '#8B2A8B',
-          fontWeight: 700, boxShadow: '0 2px 8px #0002', zIndex: 10,
-        }}>
-          🏅 Bravo ! Tu as lu plus de 100 mots !
-        </div>
-      )}
 
       {/* Timer */}
       <div style={{
@@ -490,12 +468,9 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
               isDyslexic={isDyslexic}
               isRTL={isRTL}
               isActive={i === activePara}
-              gazeWordIdx={i === activePara ? gazeWordIdx : undefined}
             />
           </div>
         ))}
-        {/* Audio feedback à la fin d’un paragraphe */}
-        <audio ref={audioRef} src="/audio/success-chime.mp3" preload="auto" />
       </article>
 
       {/* Navigation */}

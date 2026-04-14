@@ -65,6 +65,7 @@ export const Reader: React.FC<ReaderPageProps> = ({
   const [dbError, setDbError] = useState<string | null>(null);
   const [classification, setClassification] = useState<ClassificationOutput | null>(null);
   const [isClassifying, setIsClassifying] = useState(false);
+  const [sessionComplete, setSessionComplete] = useState(false);
 
   // ── Instances des modules ML ──────────────────────────────────────────────
   const classifierRef = useRef<SessionClassifier>(new SessionClassifier());
@@ -172,26 +173,23 @@ export const Reader: React.FC<ReaderPageProps> = ({
 
     return () => {
       isMounted = false;
-      if (actualSessionIdRef.current) {
-        EventBus.emit('session:end', { sessionId: actualSessionIdRef.current }, actualSessionIdRef.current);
-      }
+      // ⚠️ NE PLUS émettre session:end ici - handleSessionEnd gère déjà le retour
+      // Émettre ici causait un double appel de onExit et le crash removeChild
     };
   }, [profile.id, text.id]);
 
   // ── Classification en fin de session ────────────────────────────────────
-  // Pour replay : stocker le parcours oculaire
-  const [gazeReplay, setGazeReplay] = useState<{ x: number; y: number; timestamp: number }[]>([]);
-
   const handleSessionEnd = useCallback(async (
     wordsRead: number,
     averageDifficulty: number
   ) => {
     // 🔒 Protection contre les appels multiples
     if (!repoRef.current || !actualSessionIdRef.current) {
-      onExit();
-      return;
+      return; // Ne pas appeler onExit ici, laisser le cleanup du useEffect
     }
 
+    // Éviter les appels multiples
+    if (isClassifying) return;
     setIsClassifying(true);
 
     try {
@@ -212,7 +210,6 @@ export const Reader: React.FC<ReaderPageProps> = ({
         endedAt: new Date(),
         wordsRead,
         averageDifficultyLevel: averageDifficulty,
-        gazeReplay,
       });
 
       // Sauvegarder la classification dans la session
@@ -252,6 +249,13 @@ export const Reader: React.FC<ReaderPageProps> = ({
         classification: classificationResult,
       }, actualSessionIdRef.current);
 
+      // ── Émettre événement de profil mis à jour (pour les dashboards) ─────
+      EventBus.emit('profile:updated', {
+        ...profile,
+        classification: classificationResult.classification,
+        classificationConfidence: classificationResult.confidence,
+      }, profile.id);
+
       // ── Mettre à jour l'état local ──────────────────────────────────
       setClassification(classificationResult);
 
@@ -263,14 +267,16 @@ export const Reader: React.FC<ReaderPageProps> = ({
         sessionCount: classificationResult.sessionCount,
       });
 
+      // Marquer session comme complète
+      setSessionComplete(true);
+
     } catch (err) {
       console.error('Reader: Classification failed:', err);
-    } finally {
-      setIsClassifying(false);
-      // ✅ AUTO-EXIT après classification (toujours appelé)
-      onExit();
     }
-  }, [profile.id, onExit]);
+
+    // NOTE: Le compte à rebours est géré par EndScreen (5 secondes)
+    // L'élève peut retourner manuellement avec le bouton
+  }, [profile.id, onExit, isClassifying]);
 
   // ── Récupérer les adaptations recommandées pour cette session ───────────
   const getDefaultAdaptationsByProfile = useCallback((): Partial<AdaptationParams> => {
@@ -473,6 +479,30 @@ export const Reader: React.FC<ReaderPageProps> = ({
         </div>
       )}
 
+      {/* Bannière de retour à l'accueil */}
+      {sessionComplete && (
+        <div style={{
+          position: 'fixed',
+          bottom: 20,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          background: '#085041',
+          color: '#fff',
+          padding: '0.875rem 1.5rem',
+          borderRadius: 12,
+          fontSize: '0.9rem',
+          fontWeight: 500,
+          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+          zIndex: 1000,
+        }}>
+          <span>↩️</span>
+          <span>Retour à la sélection des textes...</span>
+        </div>
+      )}
+
       {/* Lecteur adaptatif */}
       <div style={{ maxWidth: 680, margin: '0 auto', padding: '2rem 1.5rem' }}>
         {dbReady && actualSessionIdRef.current && (
@@ -484,8 +514,7 @@ export const Reader: React.FC<ReaderPageProps> = ({
             onExit={onExit}
             recommendedAdaptations={getRecommendedAdaptations()}
             hasEyeConsent={hasEyeConsent}
-            // Pour replay : récupérer le parcours oculaire
-            onGazeReplayUpdate={setGazeReplay}
+            isSaving={isClassifying}
           />
         )}
       </div>

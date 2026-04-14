@@ -1,12 +1,12 @@
-import { useState, FC, useEffect } from 'react';
+import { useState, FC, useEffect, useCallback } from 'react';
 import { Charts }            from './Charts';
 import { TextUpload }        from './TextUpload';
-import { GazeReplayModal }   from './GazeReplayModal';
 import { SessionRepository } from '../../../storage/SessionRepository';
 import { ProfileRepository } from '../../../storage/ProfileRepository';
 import { LocalDB }           from '../../../storage/LocalDB';
 import { Encryptor }         from '../../../security/Encryptor';
 import { authManager }       from '../../../auth/AuthManager';
+import { EventBus }          from '../../../core/event-bus/EventBus';
 import type { TeacherText, StudentProfile, ReadingSession } from '../../../shared/types';
 
 const LOCAL_DB_PASSWORD = 'qalam-sense-local-key';
@@ -138,30 +138,42 @@ export const TeacherView: FC<TeacherViewProps> = ({
   const [copiedId,         setCopiedId]         = useState<string | null>(null);
 
   const [assigningText,     setAssigningText]    = useState<TeacherText | null>(null);
-  // Pour la modale de replay
-  const [replayModal, setReplayModal] = useState<{ open: boolean; session: ReadingSession | null }>({ open: false, session: null });
   const [selectedStudents,  setSelectedStudents] = useState<string[]>([]);
 
   // Dashboard par élève
   const [selectedStudentDetail, setSelectedStudentDetail] = useState<StudentDetail | null>(null);
 
-  // Rafraîchit le dashboard quand une session est classifiée ou terminée
+  // ✅ État pour mettre à jour les dashboards automatiquement
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+
+  // ✅ Écouter les événements de mise à jour du profil
   useEffect(() => {
-    const refreshDashboard = () => {
-      // Si un élève est sélectionné, recharge ses détails
-      if (selectedStudentDetail && selectedStudentDetail.profile) {
-        loadStudentDetail(selectedStudentDetail.profile.id);
+    const unsubscribe = EventBus.on<StudentProfile>('profile:updated', (event) => {
+      console.info('[TeacherView] Profil mis à jour détecté:', event.payload.name);
+      // Rafraîchir les données de l'élève concerné si on est sur sa page détail
+      if (selectedStudentDetail?.profile?.id === event.payload.id) {
+        loadStudentDetail(event.payload.id);
       }
-      // Sinon, forcer un refresh général (ex: recharger la liste, stats, etc.)
-      // Ici, tu peux ajouter d'autres actions si besoin
-    };
-    window.EventBus?.on?.('session:classified', refreshDashboard);
-    window.EventBus?.on?.('session:end', refreshDashboard);
+      // Marquer qu'une mise à jour est nécessaire
+      setNeedsRefresh(true);
+      // Afficher une notification
+      setTimeout(() => setNeedsRefresh(false), 3000);
+    });
+
     return () => {
-      window.EventBus?.off?.('session:classified', refreshDashboard);
-      window.EventBus?.off?.('session:end', refreshDashboard);
+      unsubscribe();
     };
-  }, [selectedStudentDetail]);
+  }, [selectedStudentDetail?.profile?.id]);
+
+  // ✅ Recharger automatiquement si on est sur la page détail et que des sessions viennent de se terminer
+  // (utile quand on ouvre le dashboard après une session)
+  useEffect(() => {
+    if (activeTab === 'student-detail' && selectedStudentDetail?.profile?.id) {
+      // Recharger les données du profil à chaque affichage de la page détail
+      loadStudentDetail(selectedStudentDetail.profile.id);
+    }
+  }, [activeTab]);
+
   const loadStudentDetail = async (studentId: string) => {
     // État de chargement immédiat
     setSelectedStudentDetail({
@@ -396,11 +408,11 @@ export const TeacherView: FC<TeacherViewProps> = ({
       {/* Onglets */}
       <div style={{ display: 'flex', borderBottom: '1px solid #E8E8E6', marginBottom: '1.25rem', alignItems: 'center' }}>
         {activeTab === 'student-detail' && (
-          <button 
+          <button
             onClick={() => { setActiveTab('students'); setSelectedStudentDetail(null); }}
             style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#888780', fontSize: '0.85rem', marginRight: '0.5rem', padding: 0 }}
           >
-            ← 
+            ←
           </button>
         )}
         {activeTab !== 'student-detail' && (
@@ -416,6 +428,28 @@ export const TeacherView: FC<TeacherViewProps> = ({
           </span>
         )}
       </div>
+
+      {/* ✅ Notification de mise à jour automatique */}
+      {needsRefresh && (
+        <div style={{
+          background: '#E1F5EE',
+          border: '1px solid #1D9E75',
+          borderRadius: 8,
+          padding: '0.75rem 1rem',
+          marginBottom: '1rem',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          fontSize: '0.85rem',
+          color: '#085041',
+          animation: 'fadeIn 0.3s ease',
+        }}>
+          <span style={{ fontSize: '1rem' }}>🔄</span>
+          <span>
+            <strong>Nouvelle session terminée !</strong> Les données sont en cours de mise à jour.
+          </span>
+        </div>
+      )}
 
       {/* ── Dashboard élève ────────────────────────────────── */}
       {activeTab === 'student-detail' && selectedStudentDetail && (
@@ -569,32 +603,11 @@ export const TeacherView: FC<TeacherViewProps> = ({
                                 {classificationLabel(s.classification.classification)}
                               </span>
                             )}
-                            {/* Bouton Replay si gazeReplay présent */}
-                            {s.gazeReplay && s.gazeReplay.length > 0 && (
-                              <button
-                                style={{
-                                  marginLeft: 8, background: '#1D9E75', color: '#fff', border: 'none', borderRadius: 6,
-                                  padding: '4px 12px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500
-                                }}
-                                onClick={() => setReplayModal({ open: true, session: s })}
-                              >
-                                ▶️ Replay
-                              </button>
-                            )}
                           </div>
                         </div>
                       </div>
                     ))}
                   </div>
-                  {/* Modale de replay */}
-                  {replayModal.open && replayModal.session && (
-                    <GazeReplayModal
-                      open={replayModal.open}
-                      onClose={() => setReplayModal({ open: false, session: null })}
-                      text={texts.find(t => t.id === replayModal.session!.textId) || { content: '', id: '', teacherId: '', title: '', targetAge: 0, language: 'fr' }}
-                      gazeReplay={replayModal.session.gazeReplay || []}
-                    />
-                  )}
                 </div>
               ) : (
                 <div style={{
