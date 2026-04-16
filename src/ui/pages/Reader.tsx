@@ -423,20 +423,20 @@ export const Reader: React.FC<ReaderPageProps> = ({
       }}>
         <button
           onClick={onExit}
-          disabled={isClassifying || sessionComplete}
+          disabled={isClassifying}
           style={{
             padding: '0.4rem 0.875rem',
             border: '1px solid #D3D1C7',
             borderRadius: 8,
-            background: (isClassifying || sessionComplete) ? '#F0F0F0' : 'transparent',
-            cursor: (isClassifying || sessionComplete) ? 'not-allowed' : 'pointer',
+            background: isClassifying ? '#F0F0F0' : '#E1F5EE',
+            cursor: isClassifying ? 'not-allowed' : 'pointer',
             fontSize: '0.85rem',
-            color: (isClassifying || sessionComplete) ? '#B4B2A9' : '#5F5E5A',
-            opacity: (isClassifying || sessionComplete) ? 0.6 : 1,
+            color: isClassifying ? '#B4B2A9' : '#1D9E75',
+            opacity: isClassifying ? 0.6 : 1,
             transition: 'all 0.2s',
           }}
         >
-          {isClassifying ? '💾 Sauvegarde...' : sessionComplete ? '⏳ Retour...' : '← Retour'}
+          {isClassifying ? '💾 Sauvegarde...' : '← Retour'}
         </button>
 
         <span style={{ fontSize: '0.85rem', fontWeight: 500, color: '#444441' }}>
@@ -529,28 +529,33 @@ export const Reader: React.FC<ReaderPageProps> = ({
         </div>
       )}
 
-      {/* Bannière de retour à l'accueil */}
+      {/* Bannière de retour à l'accueil - CLICKABLE */}
       {sessionComplete && (
-        <div style={{
-          position: 'fixed',
-          bottom: 20,
-          left: '50%',
-          transform: 'translateX(-50%)',
-          background: '#085041',
-          color: '#fff',
-          padding: '0.875rem 1.5rem',
-          borderRadius: 12,
-          fontSize: '0.9rem',
-          fontWeight: 500,
-          boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          zIndex: 1000,
-        }}>
+        <button
+          onClick={onExit}
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: '#085041',
+            color: '#fff',
+            padding: '0.875rem 1.5rem',
+            borderRadius: 12,
+            fontSize: '0.9rem',
+            fontWeight: 500,
+            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            zIndex: 1000,
+            border: 'none',
+            cursor: 'pointer',
+          }}
+        >
           <span>↩️</span>
-          <span>Retour à la sélection des textes...</span>
-        </div>
+          <span>Retour à la sélection des textes</span>
+        </button>
       )}
 
       {/* Lecteur adaptatif */}

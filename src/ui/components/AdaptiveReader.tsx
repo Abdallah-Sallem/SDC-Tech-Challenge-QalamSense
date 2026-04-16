@@ -202,23 +202,42 @@ const EndScreen: React.FC<EndScreenProps> = ({
 }) => {
   // État local pour le compte à rebours
   const [countdown, setCountdown] = useState(5);
+  const countdownRef = useRef(5);
+  const onExitRef = useRef(onExit);
 
-  // Compte à rebours
+  // Garder une référence stable de onExit
+  useEffect(() => {
+    onExitRef.current = onExit;
+  }, [onExit]);
+
+  // Compte à rebours - SANS onExit dans les dépendances pour éviter les re-runs
   useEffect(() => {
     if (isSaving) {
       // Pendant la sauvegarde, ne pas montrer le compte à rebours
       setCountdown(5);
+      countdownRef.current = 5;
       return;
     }
-    // Démarrer le compte à rebours quand la sauvegarde est terminée
-    if (countdown > 0) {
-      const timer = setTimeout(() => setCountdown(c => c - 1), 1000);
-      return () => clearTimeout(timer);
-    } else {
-      // Retour automatique quand le compte à rebours atteint 0
-      onExit();
+
+    // Si le compte à rebours est déjà à 0, retourner immédiatement
+    if (countdownRef.current <= 0) {
+      onExitRef.current();
+      return;
     }
-  }, [isSaving, countdown, onExit]);
+
+    // Démarrer/diminuer le compte à rebours
+    const timer = setTimeout(() => {
+      countdownRef.current = countdownRef.current - 1;
+      setCountdown(countdownRef.current);
+
+      if (countdownRef.current <= 0) {
+        // Retour automatique quand le compte à rebours atteint 0
+        onExitRef.current();
+      }
+    }, 1000);
+
+    return () => clearTimeout(timer);
+  }, [isSaving]); // ONLY isSaving in deps - pas onExit!
 
   // Calculer les stats de lecture
   const minutes = Math.floor(elapsed / 60000);
