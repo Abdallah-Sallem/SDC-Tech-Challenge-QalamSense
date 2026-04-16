@@ -13,11 +13,11 @@
  import { BilingualHandler } from './BilingualHandler';
  import { ProfileMatcher } from './ProfileMatcher';
  import { TransitionEngine } from './TransitionEngine';
- import type { DifficultySignal, StudentProfile, AdaptationParams } from '../../shared/types';
+ import type { DifficultySignal, StudentProfile, AdaptationParams, StudentClassification } from '../../shared/types';
  import { logger } from '../../shared/logger';
  
  export class TextAdapterEngine {
-   private rules: AdaptationEngine;
+   private profile: StudentProfile;
    private emitter: CSSTokenEmitter;
    private bilingual: BilingualHandler;
    private matcher: ProfileMatcher;
@@ -33,7 +33,7 @@
  
    constructor(profile: StudentProfile, sessionId: string) {
      this.sessionId = sessionId;
-     this.rules = new AdaptationEngine(profile);
+     this.profile = profile;
      this.emitter = new CSSTokenEmitter();
      this.bilingual = new BilingualHandler();
      this.matcher = new ProfileMatcher(profile);
@@ -53,8 +53,7 @@
  
      // Écouter les changements de profil
      this.unsubProfile = EventBus.on<StudentProfile>('profile:updated', (event) => {
-       this.rules = new AdaptationEngine(event.payload);
-       this.matcher = new ProfileMatcher(event.payload);
+         this.profile = event.payload;
      });
  
      this.isActive = true;
@@ -73,8 +72,12 @@
      // Le ProfileMatcher personnalise l'intensité selon le profil de l'élève
      const intensity = this.matcher.getIntensity(signal);
  
-     // AdaptationRules calcule les paramètres CSS exacts
-     const params = this.rules.compute(signal, intensity);
+     // AdaptationEngine calcule les paramètres CSS exacts
+     const classification = signal.type === 'none'
+       ? 'unknown'
+       : (signal.type as StudentClassification);
+     const level = intensity >= 0.7 ? 'strong' : intensity >= 0.4 ? 'moderate' : 'light';
+     const params = AdaptationEngine.computeAdaptations(classification, level, this.profile);
  
      // Éviter de ré-appliquer la même adaptation
      if (this.isSameAdaptation(params)) return;

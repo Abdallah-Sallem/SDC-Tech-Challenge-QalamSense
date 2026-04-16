@@ -23,10 +23,11 @@
     * Prépare une session pour le stockage :
     * garde les métriques agrégées, supprime les détails fins.
     */
-   minimizeSession(session: ReadingSession): Partial<ReadingSession> {
+   minimizeSession(session: ReadingSession): Omit<ReadingSession, 'adaptationsApplied' | 'classification'> {
      return {
        id: session.id,
        studentId: session.studentId,
+       textId: session.textId,
        startedAt: session.startedAt,
        endedAt: session.endedAt,
        averageDifficultyLevel: session.averageDifficultyLevel,

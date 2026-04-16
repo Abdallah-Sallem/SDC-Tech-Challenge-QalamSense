@@ -7,7 +7,7 @@ import { LocalDB }           from '../../../storage/LocalDB';
 import { Encryptor }         from '../../../security/Encryptor';
 import { authManager }       from '../../../auth/AuthManager';
 import { EventBus }          from '../../../core/event-bus/EventBus';
-import type { TeacherText, StudentProfile, ReadingSession } from '../../../shared/types';
+import type { TeacherText, StudentProfile, ReadingSession, NeurodivergenceType, StudentClassification } from '../../../shared/types';
 
 const LOCAL_DB_PASSWORD = 'qalam-sense-local-key';
 
@@ -82,22 +82,28 @@ function saveStudents(students: CreatedStudent[]): void {
 }
 
 // ── Helpers pour affichage ────────────────────────────────────────────────────
+// ✅ ALIGNÉ avec StudentClassification enum de shared/types.ts
 function classificationLabel(type: string | undefined): string {
   const labels: Record<string, string> = {
-    'dyslexia-visual': 'Dyslexie',
-    'cognitive-fatigue': 'Fatigue',
-    'attention-difficulty': 'Attention',
-    'mixed-difficulty': 'Mixte',
+    'unknown': 'Non classé',
+    'dyslexia-visual': 'Dyslexie visuelle',
+    'fatigue': 'Fatigue cognitive',
+    'attention': 'Difficulté attention',
+    'line-tracking': 'Suivi de ligne',
+    'mixed': 'Profil mixte',
   };
   return labels[type ?? ''] ?? 'Non classé';
 }
 
+// ✅ ALIGNÉ avec StudentClassification enum de shared/types.ts
 function classificationColor(type: string | undefined): string {
   const colors: Record<string, string> = {
-    'dyslexia-visual': '#8B5CF6',
-    'cognitive-fatigue': '#F59E0B',
-    'attention-difficulty': '#EF4444',
-    'mixed-difficulty': '#EC4899',
+    'unknown': '#6B7280',              // Gris
+    'dyslexia-visual': '#8B5CF6',     // Violet
+    'fatigue': '#F59E0B',             // Orange
+    'attention': '#EF4444',           // Rouge
+    'line-tracking': '#10B981',       // Vert
+    'mixed': '#EC4899',               // Rose
   };
   return colors[type ?? ''] ?? '#6B7280';
 }
@@ -108,6 +114,49 @@ function tierLabel(confidence?: number): string {
   if (confidence < 0.70) return 'Modéré';
   return 'Fort';
 }
+
+// ✅ Composant pour afficher les scores de difficulté (métriques de classification)
+const MetricsDisplay: FC<{ 
+  scores?: { dyslexia: number; fatigue: number; attention: number; lineTracking: number } 
+}> = ({ scores }) => {
+  if (!scores) return null;
+
+  const metrics = [
+    { label: 'Dyslexie', value: scores.dyslexia, color: '#8B5CF6' },
+    { label: 'Fatigue', value: scores.fatigue, color: '#F59E0B' },
+    { label: 'Attention', value: scores.attention, color: '#EF4444' },
+    { label: 'Suivi ligne', value: scores.lineTracking, color: '#10B981' },
+  ];
+
+  return (
+    <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #E8E8E6' }}>
+      <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 8, fontWeight: 500 }}>
+        📊 Métriques de classification
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        {metrics.map(m => (
+          <div key={m.label} style={{ background: '#F8F7F4', borderRadius: 8, padding: '0.6rem 0.75rem' }}>
+            <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4, fontWeight: 500 }}>
+              {m.label}
+            </div>
+            {/* Barre de progression */}
+            <div style={{
+              width: '100%', height: '6px', background: '#E8E8E6', borderRadius: 3, overflow: 'hidden', marginBottom: 2,
+            }}>
+              <div style={{
+                width: `${m.value * 100}%`, height: '100%', background: m.color, transition: 'width 0.3s',
+              }} />
+            </div>
+            {/* Pourcentage */}
+            <div style={{ fontSize: '0.7rem', color: '#085041', fontWeight: 600 }}>
+              {Math.round(m.value * 100)}%
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 function neurodivergenceLabel(types: string[]): string {
   if (!types || types.length === 0) return 'Aucun';
@@ -133,7 +182,9 @@ export const TeacherView: FC<TeacherViewProps> = ({
   const [studentName,      setStudentName]      = useState('');
   const [studentAge,       setStudentAge]       = useState<number>(10);
   const [studentLanguage,  setStudentLanguage]  = useState<'fr' | 'ar' | 'mixed'>('fr');
+  const [selectedInitialClassification, setSelectedInitialClassification] = useState<StudentClassification>('unknown');
   const [createdStudents,  setCreatedStudents]  = useState<CreatedStudent[]>(loadStudents);
+  const [dynamicStats, setDynamicStats] = useState<ClassStats>(classStats);
   const [creating,         setCreating]         = useState(false);
   const [copiedId,         setCopiedId]         = useState<string | null>(null);
 
@@ -142,9 +193,99 @@ export const TeacherView: FC<TeacherViewProps> = ({
 
   // Dashboard par élève
   const [selectedStudentDetail, setSelectedStudentDetail] = useState<StudentDetail | null>(null);
+  const [selectedSession, setSelectedSession] = useState<ReadingSession | null>(null);
 
   // ✅ État pour mettre à jour les dashboards automatiquement
   const [needsRefresh, setNeedsRefresh] = useState(false);
+
+  // ✅ Calculer les stats dynamiques (basées sur données chiffrées IndexedDB)
+  const computeDynamicStats = useCallback(async () => {
+    try {
+      // Charger toutes les données chiffrées pour les calculs
+      const encryptor = new Encryptor();
+      await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
+      const db = new LocalDB(encryptor);
+      await db.open();
+
+      const sessionRepo = new SessionRepository(db);
+      const profileRepo = new ProfileRepository(db);
+
+      // Calculer stats par étudiant créé
+      let totalArDifficulty = 0;
+      let totalFrDifficulty = 0;
+      let arCount = 0;
+      let frCount = 0;
+      let sessionsThisWeekCount = 0;
+      let studentsWithAdaptations = 0;
+      const now = new Date();
+      const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+      for (const student of createdStudents) {
+        try {
+          const sessions = await sessionRepo.findByStudent(student.id);
+          const profile = await profileRepo.findById(student.id);
+
+          // Compter sessions de cette semaine
+          const recentSessions = sessions.filter(s => new Date(s.startedAt) >= weekAgo);
+          sessionsThisWeekCount += recentSessions.length;
+
+          // Compter élèves avec adaptations (si classification existe ou si adaptations appliquées)
+          if (profile?.classification || (recentSessions.length > 0 && recentSessions.some(s => s.adaptationsApplied?.length > 0))) {
+            studentsWithAdaptations += 1;
+          }
+
+          // Agréger les difficultés par langue
+          for (const session of sessions) {
+            if (session.language === 'ar') {
+              totalArDifficulty += session.averageDifficultyLevel;
+              arCount += 1;
+            } else {
+              totalFrDifficulty += session.averageDifficultyLevel;
+              frCount += 1;
+            }
+          }
+        } catch (err) {
+          // Erreur pour un étudiant, continuer avec les autres
+          console.warn(`Erreur stats pour élève ${student.id}:`, err);
+        }
+      }
+
+      setDynamicStats({
+        studentCount: createdStudents.length,
+        avgDifficultyByLanguage: {
+          ar: arCount > 0 ? Math.round((totalArDifficulty / arCount) * 100) / 100 : 0.5,
+          fr: frCount > 0 ? Math.round((totalFrDifficulty / frCount) * 100) / 100 : 0.5,
+        },
+        adaptationUsagePercent: createdStudents.length > 0 ? Math.round((studentsWithAdaptations / createdStudents.length) * 100) : 0,
+        sessionsThisWeek: sessionsThisWeekCount,
+      });
+    } catch (err) {
+      console.warn('Erreur calcul stats dynamiques:', err);
+      // Fallback aux stats par défaut
+      setDynamicStats({
+        studentCount: createdStudents.length,
+        avgDifficultyByLanguage: { ar: 0.5, fr: 0.5 },
+        adaptationUsagePercent: 0,
+        sessionsThisWeek: 0,
+      });
+    }
+  }, [createdStudents]);
+
+  // ✅ Recalculer les stats dynamiques quand on change d'onglet ou qu'on crée un élève
+  useEffect(() => {
+    if (activeTab === 'overview') {
+      computeDynamicStats();
+    }
+  }, [activeTab, computeDynamicStats]);
+
+  // ✅ Aussi recalculer à intervalle régulier (30s) quand on est sur l'overview
+  useEffect(() => {
+    if (activeTab !== 'overview') return;
+    const interval = setInterval(() => {
+      computeDynamicStats();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [activeTab, computeDynamicStats]);
 
   // ✅ Écouter les événements de mise à jour du profil
   useEffect(() => {
@@ -160,8 +301,17 @@ export const TeacherView: FC<TeacherViewProps> = ({
       setTimeout(() => setNeedsRefresh(false), 3000);
     });
 
+    // ✅ Écouter aussi les sessions classifiées pour recharger automatiquement
+    const unsubscribeClassified = EventBus.on('session:classified', (event) => {
+      console.info('[TeacherView] Session classifiée, rechargeant les données...');
+      if (selectedStudentDetail?.profile?.id) {
+        loadStudentDetail(selectedStudentDetail.profile.id);
+      }
+    });
+
     return () => {
       unsubscribe();
+      unsubscribeClassified();
     };
   }, [selectedStudentDetail?.profile?.id]);
 
@@ -290,9 +440,12 @@ export const TeacherView: FC<TeacherViewProps> = ({
         await profileRepo.create({
           name: studentName.trim(),
           age: studentAge,
-          neurodivergenceTypes: ['unknown'], // Par défaut, non classifié
+          neurodivergenceTypes: ['unknown'],
           language: studentLanguage,
-          createdBy: 'teacher',
+          adaptationThreshold: 0.5,
+          preferredFont: 'inherit',
+          classification: selectedInitialClassification !== 'unknown' ? selectedInitialClassification : undefined,
+          classificationConfidence: selectedInitialClassification !== 'unknown' ? 0.9 : undefined,
         });
       } catch (profileErr) {
         console.warn('Impossible de créer le profil dans DB chiffrée, utilisation localStorage:', profileErr);
@@ -304,7 +457,8 @@ export const TeacherView: FC<TeacherViewProps> = ({
           age: studentAge,
           neurodivergenceTypes: ['unknown'],
           language: studentLanguage,
-          createdBy: 'teacher',
+          classification: selectedInitialClassification !== 'unknown' ? selectedInitialClassification : undefined,
+          classificationConfidence: selectedInitialClassification !== 'unknown' ? 0.9 : undefined,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
@@ -327,6 +481,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
       setStudentName('');
       setStudentAge(10);
       setStudentLanguage('fr');
+      setSelectedInitialClassification('unknown');
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Erreur création élève');
     } finally {
@@ -549,6 +704,10 @@ export const TeacherView: FC<TeacherViewProps> = ({
                       <strong>Profil connu:</strong> {neurodivergenceLabel(selectedStudentDetail.profile.neurodivergenceTypes)}
                     </div>
                   )}
+                  {/* ✅ Afficher les métriques de classification si la dernière session les a */}
+                  {selectedStudentDetail.sessions.length > 0 && selectedStudentDetail.sessions[0].classification?.difficultyScores && (
+                    <MetricsDisplay scores={selectedStudentDetail.sessions[0].classification.difficultyScores} />
+                  )}
                 </div>
               )}
 
@@ -570,45 +729,205 @@ export const TeacherView: FC<TeacherViewProps> = ({
 
               {/* Dernières sessions */}
               {selectedStudentDetail.sessions.length > 0 ? (
-                <div>
-                  <h4 style={{ fontSize: '0.9rem', fontWeight: 600, color: '#085041', marginBottom: 8 }}>
-                    Dernières sessions
-                  </h4>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {selectedStudentDetail.sessions.slice(0, 5).map((s, i) => (
-                      <div key={s.id} style={{
-                        padding: '0.75rem 1rem', background: '#F8F7F4',
-                        borderRadius: 8, border: '1px solid #E8E8E6',
-                      }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <div>
-                            <div style={{ fontSize: '0.82rem', fontWeight: 500, color: '#085041' }}>
-                              Session {selectedStudentDetail.sessions.length - i}
+                !selectedSession ? (
+                  <div>
+                    <h4 style={{ fontSize: '0.9rem', fontWeight: 600, color: '#085041', marginBottom: 8 }}>
+                      Dernières sessions
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {selectedStudentDetail.sessions.slice(0, 5).map((s, i) => (
+                        <div
+                          key={s.id}
+                          onClick={() => setSelectedSession(s)}
+                          style={{
+                            padding: '0.75rem 1rem', background: '#F8F7F4',
+                            borderRadius: 8, border: '1px solid #E8E8E6',
+                            cursor: 'pointer', transition: 'all 0.2s', transform: 'translateY(0)',
+                          }}
+                          onMouseEnter={(e) => {
+                            (e.currentTarget as HTMLDivElement).style.boxShadow = '0 4px 12px rgba(0,0,0,0.1)';
+                            (e.currentTarget as HTMLDivElement).style.transform = 'translateY(-2px)';
+                            (e.currentTarget as HTMLDivElement).style.background = '#fff';
+                          }}
+                          onMouseLeave={(e) => {
+                            (e.currentTarget as HTMLDivElement).style.boxShadow = 'none';
+                            (e.currentTarget as HTMLDivElement).style.transform = 'translateY(0)';
+                            (e.currentTarget as HTMLDivElement).style.background = '#F8F7F4';
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div>
+                              <div style={{ fontSize: '0.82rem', fontWeight: 500, color: '#085041' }}>
+                                Session {selectedStudentDetail.sessions.length - i}
+                              </div>
+                              <div style={{ fontSize: '0.75rem', color: '#888780' }}>
+                                {new Date(s.startedAt).toLocaleDateString('fr-FR')}
+                              </div>
                             </div>
-                            <div style={{ fontSize: '0.75rem', color: '#888780' }}>
-                              {new Date(s.startedAt).toLocaleDateString('fr-FR')}
+                            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                              <span style={{ fontSize: '0.8rem', color: '#5F5E5A' }}>
+                                {s.wordsRead} mots
+                              </span>
+                              {s.classification && (
+                                <span style={{
+                                  fontSize: '0.7rem', padding: '2px 8px',
+                                  background: classificationColor(s.classification.classification) + '40',
+                                  color: classificationColor(s.classification.classification),
+                                  borderRadius: 20, fontWeight: 500,
+                                }}>
+                                  {classificationLabel(s.classification.classification)}
+                                </span>
+                              )}
                             </div>
                           </div>
-                          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                            <span style={{ fontSize: '0.8rem', color: '#5F5E5A' }}>
-                              {s.wordsRead} mots
-                            </span>
-                            {s.classification && (
-                              <span style={{
-                                fontSize: '0.7rem', padding: '2px 8px',
-                                background: classificationColor(s.classification.classification) + '40',
-                                color: classificationColor(s.classification.classification),
-                                borderRadius: 20, fontWeight: 500,
-                              }}>
-                                {classificationLabel(s.classification.classification)}
-                              </span>
-                            )}
+                          <div style={{ fontSize: '0.7rem', color: '#888780', marginTop: 8, paddingTop: 8, borderTop: '1px solid #E8E8E6' }}>
+                            Cliquer pour voir les détails →
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                      {selectedStudentDetail.sessions.length > 5 && (
+                        <button
+                          style={{
+                            width: '100%', padding: '0.5rem', border: '1px solid #D3D1C7',
+                            borderRadius: 8, background: 'transparent', cursor: 'pointer',
+                            fontSize: '0.82rem', color: '#5F5E5A', marginTop: 4,
+                          }}
+                        >
+                          Voir toutes les {selectedStudentDetail.sessions.length} sessions →
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div style={{
+                    background: '#fff', borderRadius: 12, border: '1px solid #E8E8E6',
+                    padding: '1.25rem',
+                  }}>
+                    {/* En-tête */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                      <div>
+                        <h3 style={{ fontSize: '1rem', fontWeight: 600, color: '#085041', margin: 0 }}>
+                          Détails de la session
+                        </h3>
+                        <p style={{ fontSize: '0.82rem', color: '#888780', margin: '4px 0 0 0' }}>
+                          {new Date(selectedSession.startedAt).toLocaleDateString('fr-FR', {
+                            weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+                          })} à {new Date(selectedSession.startedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setSelectedSession(null)}
+                        style={{
+                          background: 'transparent', border: 'none', fontSize: '1.5rem',
+                          cursor: 'pointer', color: '#888780',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {/* Grille de métriques */}
+                    <div style={{
+                      display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: '1.25rem',
+                    }}>
+                      {[
+                        { icon: '📖', label: 'Mots lus', value: String(selectedSession.wordsRead) },
+                        {
+                          icon: '⏱️', label: 'Durée', value: selectedSession.endedAt
+                            ? (() => {
+                              const ms = new Date(selectedSession.endedAt).getTime() - new Date(selectedSession.startedAt).getTime();
+                              const min = Math.floor(ms / 60000);
+                              const sec = Math.floor((ms % 60000) / 1000);
+                              return min > 0 ? `${min}m ${sec}s` : `${sec}s`;
+                            })()
+                            : '—'
+                        },
+                        {
+                          icon: '💨', label: 'Vitesse', value: selectedSession.endedAt
+                            ? `${Math.round((selectedSession.wordsRead * 60000) / (new Date(selectedSession.endedAt).getTime() - new Date(selectedSession.startedAt).getTime()))} wpm`
+                            : '—'
+                        },
+                        {
+                          icon: '📊', label: 'Difficulté', value: selectedSession.averageDifficultyLevel < 0.3 ? 'Faible' : selectedSession.averageDifficultyLevel < 0.6 ? 'Modéré' : 'Élevé',
+                          valueColor: selectedSession.averageDifficultyLevel < 0.3 ? '#0F6E56' : selectedSession.averageDifficultyLevel < 0.6 ? '#854F0B' : '#A32D2D'
+                        },
+                      ].map((m, idx) => (
+                        <div key={idx} style={{
+                          background: '#F8F7F4', borderRadius: 10, padding: '0.875rem', textAlign: 'center',
+                        }}>
+                          <div style={{ fontSize: '1.5rem', marginBottom: 6 }}>{m.icon}</div>
+                          <div style={{ fontSize: '0.72rem', color: '#888780', marginBottom: 4 }}>{m.label}</div>
+                          <div style={{
+                            fontWeight: 600, fontSize: '0.95rem', color: m.valueColor ?? '#085041'
+                          }}>
+                            {m.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Classification */}
+                    {selectedSession.classification && (
+                      <div style={{
+                        background: classificationColor(selectedSession.classification.classification) + '15',
+                        border: `1px solid ${classificationColor(selectedSession.classification.classification)}40`,
+                        borderRadius: 10, padding: '0.875rem', marginBottom: '1.25rem',
+                      }}>
+                        <div style={{
+                          fontSize: '0.82rem', fontWeight: 600,
+                          color: classificationColor(selectedSession.classification.classification), marginBottom: 8,
+                        }}>
+                          🎯 Classification
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                          <div>
+                            <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Profil détecté</div>
+                            <div style={{
+                              fontWeight: 600, fontSize: '0.9rem',
+                              color: classificationColor(selectedSession.classification.classification)
+                            }}>
+                              {classificationLabel(selectedSession.classification.classification)}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>Confiance</div>
+                            <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#085041' }}>
+                              {Math.round(selectedSession.classification.confidence * 100)}%
+                            </div>
+                          </div>
+                        </div>
+                        <MetricsDisplay scores={selectedSession.classification.difficultyScores} />
+                      </div>
+                    )}
+
+                    {/* Infos supplémentaires */}
+                    <div style={{
+                      display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: '1.25rem',
+                    }}>
+                      {[
+                        { label: 'Langue', value: selectedSession.language === 'ar' ? '🇸🇦 Arabe' : '🇫🇷 Français' },
+                        { label: 'Adaptations appliquées', value: `${selectedSession.adaptationsApplied.length} style(s)` },
+                      ].map((info, idx) => (
+                        <div key={idx}>
+                          <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>{info.label}</div>
+                          <div style={{ fontWeight: 500, fontSize: '0.9rem', color: '#085041' }}>{info.value}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Bouton fermeture */}
+                    <button
+                      onClick={() => setSelectedSession(null)}
+                      style={{
+                        width: '100%', padding: '0.6rem',
+                        background: '#E1F5EE', color: '#085041', border: 'none', borderRadius: 8,
+                        fontWeight: 500, fontSize: '0.9rem', cursor: 'pointer',
+                      }}
+                    >
+                      ← Retour à la liste des sessions
+                    </button>
+                  </div>
+                )
               ) : (
                 <div style={{
                   textAlign: 'center', padding: '1.5rem',
@@ -628,9 +947,9 @@ export const TeacherView: FC<TeacherViewProps> = ({
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10, marginBottom: '1.25rem' }}>
             {[
-              { label: 'Élèves créés',           value: String(createdStudents.length) },
-              { label: 'Sessions cette semaine',  value: String(classStats.sessionsThisWeek) },
-              { label: 'Élèves avec adaptations', value: `${classStats.adaptationUsagePercent}%` },
+              { label: 'Élèves créés',           value: String(dynamicStats.studentCount) },
+              { label: 'Sessions cette semaine',  value: String(dynamicStats.sessionsThisWeek) },
+              { label: 'Élèves avec adaptations', value: `${dynamicStats.adaptationUsagePercent}%` },
               { label: 'Textes uploadés',         value: String(texts.length) },
             ].map((m) => (
               <div key={m.label} style={{ background: '#F1EFE8', borderRadius: 10, padding: '0.875rem 1rem' }}>
@@ -640,8 +959,8 @@ export const TeacherView: FC<TeacherViewProps> = ({
             ))}
           </div>
           <Charts
-            arDifficulty={classStats.avgDifficultyByLanguage.ar}
-            frDifficulty={classStats.avgDifficultyByLanguage.fr}
+            arDifficulty={dynamicStats.avgDifficultyByLanguage.ar}
+            frDifficulty={dynamicStats.avgDifficultyByLanguage.fr}
           />
         </>
       )}
@@ -764,6 +1083,47 @@ export const TeacherView: FC<TeacherViewProps> = ({
               </div>
             </div>
 
+            {/* Classification initiale détectée (si connue) */}
+            <div style={{ marginBottom: '1rem' }}>
+              <label style={labelStyle}>Classification initiale (symptômes détectés si connus)</label>
+              <div style={{
+                display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8,
+                padding: '0.75rem', background: '#fff', border: '1px solid #E8E8E6', borderRadius: 8,
+              }}>
+                {(
+                  [
+                    { id: 'unknown' as StudentClassification, label: 'À déterminer', icon: '?' },
+                    { id: 'dyslexia-visual' as StudentClassification, label: 'Dyslexie visuelle', icon: '🟣' },
+                    { id: 'fatigue' as StudentClassification, label: 'Fatigue cognitive', icon: '🟠' },
+                    { id: 'attention' as StudentClassification, label: 'Attention/TDAH', icon: '🔴' },
+                    { id: 'line-tracking' as StudentClassification, label: 'Suivi de ligne', icon: '🟢' },
+                    { id: 'mixed' as StudentClassification, label: 'Profil mixte', icon: '🩷' },
+                  ]
+                ).map((option) => (
+                  <label key={option.id} style={{
+                    display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.85rem', fontWeight: 400,
+                    padding: '0.5rem 0.75rem', borderRadius: 6,
+                    background: selectedInitialClassification === option.id ? '#E1F5EE' : 'transparent',
+                    border: selectedInitialClassification === option.id ? '1px solid #1D9E75' : '1px solid transparent',
+                  }}>
+                    <input
+                      type="radio"
+                      name="initialClassification"
+                      checked={selectedInitialClassification === option.id}
+                      onChange={() => setSelectedInitialClassification(option.id)}
+                      style={{
+                        width: 16, height: 16, cursor: 'pointer', accentColor: '#1D9E75',
+                      }}
+                    />
+                    <span>{option.icon} {option.label}</span>
+                  </label>
+                ))}
+              </div>
+              <div style={{ fontSize: '0.75rem', color: '#888780', marginTop: 6, fontStyle: 'italic' }}>
+                ℹ️ Cette classification active les adaptations adaptées dès la 1ère session (confiance 90%)
+              </div>
+            </div>
+
             <button
               onClick={handleCreateStudent}
               disabled={!studentName.trim() || creating}
@@ -807,14 +1167,18 @@ export const TeacherView: FC<TeacherViewProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <button
                         onClick={() => loadStudentDetail(s.id)}
+                        disabled={selectedStudentDetail?.loading}
                         style={{
                           padding: '0.4rem 0.875rem',
                           border: '1px solid #1D9E75', borderRadius: 6,
-                          background: '#E1F5EE', color: '#085041',
-                          cursor: 'pointer', fontSize: '0.8rem', fontWeight: 500,
+                          background: selectedStudentDetail?.loading ? '#D3D1C7' : '#E1F5EE',
+                          color: '#085041',
+                          cursor: selectedStudentDetail?.loading ? 'not-allowed' : 'pointer',
+                          fontSize: '0.8rem', fontWeight: 500,
+                          opacity: selectedStudentDetail?.loading ? 0.6 : 1,
                         }}
                       >
-                        📊 Dashboard
+                        {selectedStudentDetail?.loading ? '⏳ Chargement...' : '📊 Dashboard'}
                       </button>
                       <span style={{
                         fontSize: '1rem', fontWeight: 700, color: '#1D9E75',

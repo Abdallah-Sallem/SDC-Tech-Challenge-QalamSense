@@ -5,6 +5,11 @@
  * - Écran de fin avec stats (mots lus, durée)
  * - Timer selon l'âge avec avertissement < 2 min
  * - Bouton "Terminer" sur le dernier paragraphe
+ *
+ * AMÉLIORATIONS :
+ * - Notification de démarrage de la caméra
+ * - Curseur de regard en temps réel
+ * - Intégration du compteur scientifique de mots
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
@@ -13,8 +18,11 @@ import { useEyeTracking }      from '../hooks/useEyeTracking';
 import { useBilingual }        from '../hooks/useBilingual';
 import { AdaptationIndicator } from './AdaptationIndicator';
 import { ReadingProgress }     from './ReadingProgress';
+import { GazeCursor }        from './GazeCursor';
+import { CameraNotification } from './CameraNotification';
 import { EventBus }            from '../../core/event-bus/EventBus';
-import type { StudentProfile, TeacherText, AdaptationParams } from '../../shared/types';
+import { ScientificWordCounter, calculateReadingMetrics } from '../../core/eye-tracking/ScientificWordCounter';
+import type { StudentProfile, TeacherText, AdaptationParams, GazeMetrics } from '../../shared/types';
 
 
 interface AdaptiveReaderProps {
@@ -171,15 +179,27 @@ const StartScreen: React.FC<{
 };
 
 // ── Écran de fin ──────────────────────────────────────────────────────────────
-const EndScreen: React.FC<{
+interface EndScreenProps {
   profile:      StudentProfile;
   wordsRead:    number;
+  estimatedWords?: number; // Mots estimés par le compteur scientifique
   elapsed:      number;
   reason:       'completed' | 'timeout';
   isSaving?:    boolean;
   onExit:       () => void;
   onSessionEnd: (wordsRead: number) => void;
-}> = ({ profile, wordsRead, elapsed, reason, isSaving = false, onExit, onSessionEnd }) => {
+}
+
+const EndScreen: React.FC<EndScreenProps> = ({
+  profile,
+  wordsRead,
+  estimatedWords = 0,
+  elapsed,
+  reason,
+  isSaving = false,
+  onExit,
+  onSessionEnd
+}) => {
   // État local pour le compte à rebours
   const [countdown, setCountdown] = useState(5);
 
@@ -199,6 +219,14 @@ const EndScreen: React.FC<{
       onExit();
     }
   }, [isSaving, countdown, onExit]);
+
+  // Calculer les stats de lecture
+  const minutes = Math.floor(elapsed / 60000);
+  // Calculer WPM correctement même pour < 1 min: (mots * 60000) / elapsed en ms
+  const wpm = elapsed > 0 ? Math.round((wordsRead * 60000) / elapsed) : 0;
+  const confidenceNote = estimatedWords > 0 && Math.abs(estimatedWords - wordsRead) > 10
+    ? '(estimation basée sur le suivi oculaire)'
+    : '';
 
   return (
     <div style={{ textAlign: 'center', padding: '4rem 2rem', maxWidth: 480, margin: '0 auto' }}>
@@ -221,14 +249,18 @@ const EndScreen: React.FC<{
       </p>
 
       {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 12, marginBottom: '2rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 12, marginBottom: '2rem' }}>
         {[
-          { label: 'Mots lus',        value: String(wordsRead) },
-          { label: 'Temps de lecture', value: formatTime(elapsed) },
+          { label: 'Mots lus', value: String(wordsRead), sublabel: confidenceNote },
+          { label: 'Temps', value: formatTime(elapsed), sublabel: '' },
+          { label: 'Vitesse', value: `${wpm}`, sublabel: 'mots/min' },
         ].map(stat => (
           <div key={stat.label} style={{ background: '#F1EFE8', borderRadius: 12, padding: '1rem' }}>
             <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4 }}>{stat.label}</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#085041' }}>{stat.value}</div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#085041' }}>{stat.value}</div>
+            {stat.sublabel && (
+              <div style={{ fontSize: '0.65rem', color: '#B4B2A9', marginTop: 2 }}>{stat.sublabel}</div>
+            )}
           </div>
         ))}
       </div>
@@ -287,6 +319,8 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
 }) => {
   const containerRef = useRef<HTMLElement>(null);
   const startTimeRef = useRef<number>(0);
+  const wordCounterRef = useRef<ScientificWordCounter | null>(null);
+  const metricsRef = useRef<GazeMetrics[]>([]);
 
   const [started,    setStarted]    = useState(false);
   const [ended,      setEnded]      = useState(false);
@@ -294,6 +328,8 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   const [activePara, setActivePara] = useState(0);
   const [elapsed,    setElapsed]    = useState(0);
   const [averageDifficulty, setAverageDifficulty] = useState(0);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [estimatedWords, setEstimatedWords] = useState(0);
 
   const maxDuration = getMaxDuration(profile.age);
 
@@ -302,13 +338,40 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     profile.neurodivergenceTypes.includes('dyslexia') ||
     profile.neurodivergenceTypes.includes('unknown');
 
-  const { currentParams, isActive: adapterActive } = useTextAdapter(profile, sessionId);
+  const { currentParams, isActive: adapterActive, resetAdaptations } = useTextAdapter(profile, sessionId);
   const { start: startTracking, hasPermission, noConsent } = useEyeTracking(
     profile.id, sessionId, profile);
   const { direction, isRTL, updateForText } = useBilingual(text.content);
 
+  // Forcer l'initialisation des adaptations au démarrage
+  const [adaptationsInitialized, setAdaptationsInitialized] = useState(false);
+
   const paragraphs = text.content.split(/\n\n+/).filter(p => p.trim().length > 0);
   const totalWords = text.content.split(/\s+/).length;
+
+  // ── Écouter les événements de caméra ──────────────────────────────────
+  useEffect(() => {
+    const unsub = EventBus.on('camera:started', () => {
+      setCameraActive(true);
+    });
+    return unsub;
+  }, []);
+
+  // ── Écouter les métriques pour le compteur scientifique ────────────────
+  useEffect(() => {
+    if (!started) return;
+
+    const unsub = EventBus.on<GazeMetrics>('gaze:metrics', (event) => {
+      metricsRef.current.push(event.payload);
+      wordCounterRef.current?.addMetrics(event.payload);
+
+      // Mettre à jour les mots estimés en temps réel
+      const result = calculateReadingMetrics(metricsRef.current, Date.now() - startTimeRef.current);
+      setEstimatedWords(result.estimatedWords);
+    });
+
+    return unsub;
+  }, [started]);
 
   // ── Appliquer les adaptations recommandées au démarrage ──────────────────
   useEffect(() => {
@@ -323,19 +386,28 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     if (ended) return;
     setEnded(true);
     setEndReason(reason);
+
+    // Calculer les mots estimés avec le compteur scientifique
+    const finalMetrics = calculateReadingMetrics(metricsRef.current, elapsed);
+    const wordsToReport = finalMetrics.estimatedWords > 0 ? finalMetrics.estimatedWords : totalWords;
+
     // Délai pour permettre à l'UI de se mettre à jour avant l'appel callback
-    // Cela évite le crash "removeChild" lors du démontage React
     setTimeout(() => {
-      onSessionEnd?.(totalWords, averageDifficulty);
+      onSessionEnd?.(wordsToReport, averageDifficulty);
     }, 100);
-  }, [ended, onSessionEnd, totalWords, averageDifficulty]);
+  }, [ended, onSessionEnd, totalWords, averageDifficulty, elapsed]);
 
   const handleStart = useCallback(async () => {
     setStarted(true);
     startTimeRef.current = Date.now();
     updateForText(text.content);
+
+    // Initialiser le compteur scientifique de mots
+    wordCounterRef.current = new ScientificWordCounter(totalWords);
+    metricsRef.current = [];
+
     await startTracking();
-  }, [startTracking, text.content, updateForText]);
+  }, [startTracking, text.content, updateForText, totalWords]);
 
   const goNext = useCallback(() => {
     if (activePara === paragraphs.length - 1) {
@@ -373,18 +445,19 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
   }, [started, ended, goNext, goPrev]);
 
   const readerStyle: React.CSSProperties = {
-    fontFamily:      'var(--qs-font-family)',
-    fontSize:        'var(--qs-font-size)',
-    lineHeight:      'var(--qs-line-height)',
-    letterSpacing:   'var(--qs-letter-spacing)',
-    wordSpacing:     'var(--qs-word-spacing)',
-    backgroundColor: 'var(--qs-bg-color)',
-    color:           'var(--qs-text-color)',
+    fontFamily:      currentParams?.fontFamily || 'var(--qs-font-family, Arial, sans-serif)',
+    fontSize:        currentParams?.fontSize || 'var(--qs-font-size, 1rem)',
+    lineHeight:      currentParams?.lineHeight || 'var(--qs-line-height, 1.6)',
+    letterSpacing:   currentParams?.letterSpacing || 'var(--qs-letter-spacing, normal)',
+    wordSpacing:      currentParams?.wordSpacing || 'var(--qs-word-spacing, normal)',
+    backgroundColor: currentParams?.backgroundColor || 'var(--qs-bg-color, #FFFFFF)',
+    color:           currentParams?.textColor || 'var(--qs-text-color, #1A1A1A)',
     direction,
     textAlign:       isRTL ? 'right' : 'left',
-    transition:      'all var(--qs-transition-duration, 500ms) ease',
+    transition:      'all 500ms ease',
     borderRadius:    12,
     padding:         '1.5rem',
+    minHeight: '200px',
   };
 
   if (!started) return (
@@ -400,6 +473,7 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
     <EndScreen
       profile={profile}
       wordsRead={totalWords}
+      estimatedWords={estimatedWords}
       elapsed={elapsed}
       reason={endReason}
       isSaving={isSaving}
@@ -413,6 +487,57 @@ export const AdaptiveReader: React.FC<AdaptiveReaderProps> = ({
 
   return (
     <div style={{ position: 'relative' }}>
+      {/* Notification de démarrage de la caméra */}
+      <CameraNotification
+        isActive={cameraActive && started}
+        hasPermission={hasPermission}
+      />
+
+      {/* Curseur de regard */}
+      <GazeCursor
+        isActive={started && (hasPermission === true || hasPermission === null)}
+        sessionId={sessionId}
+        targetElement={containerRef}
+      />
+
+      {/* Indicateur d'adaptation visuelle appliquée */}
+      {started && currentParams && (
+        <div style={{
+          padding: '0.6rem 1rem',
+          background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+          borderRadius: 10,
+          marginBottom: '1rem',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          color: '#fff',
+          fontSize: '0.8rem',
+          boxShadow: '0 2px 8px rgba(102, 126, 234, 0.3)',
+        }}>
+          <span style={{ fontSize: '1.2rem' }}>✨</span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600, marginBottom: 2 }}>
+              Adaptation active pour {profile.name}
+            </div>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: '0.72rem', opacity: 0.9 }}>
+              <span>📝 Police: <strong>{currentParams.fontFamily || 'Dyslexie'}</strong></span>
+              <span>↕️ Interligne: <strong>{currentParams.lineHeight || 1.8}x</strong></span>
+              <span>↔️ Espacement: <strong>{currentParams.letterSpacing || '0.05em'}</strong></span>
+              {currentParams.backgroundColor && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{
+                    width: 14, height: 14, borderRadius: 3,
+                    background: currentParams.backgroundColor,
+                    border: '1px solid rgba(255,255,255,0.3)'
+                  }} />
+                  Couleur fond
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <AdaptationIndicator isActive={adapterActive && !!currentParams} />
       <ReadingProgress textLength={text.content.length} containerRef={containerRef} />
 

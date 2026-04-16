@@ -44,3 +44,60 @@
     direction: ltr;
     text-align: left;
   }
+
+/* ── Animations ───────────────────────────────────────────────────────── */
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Session detail modal animation */
+[style*="animation: slideUp"] {
+  animation: slideUp 0.3s ease-out;
+}
+
+/* Page transitions - Smooth fade in */
+body {
+  animation: fadeIn 0.4s ease-out;
+}
+
+/* Scrollbar moderne */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(29, 158, 117, 0.3);
+  border-radius: 4px;
+  transition: background 0.2s;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(29, 158, 117, 0.6);
+}
+
+/* Firefox scrollbar */
+* {
+  scrollbar-color: rgba(29, 158, 117, 0.3) transparent;
+  scrollbar-width: thin;
+}

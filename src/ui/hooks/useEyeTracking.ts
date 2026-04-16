@@ -34,8 +34,13 @@ export function useEyeTracking(studentId: string, sessionId: string, profile?: S
     noConsent:     false,
   });
 
+  // Marquer que le tracking a été lancé pour cette session
+  const trackingStartedRef = useRef(false);
+
   /** Démarre le tracking */
   const start = useCallback(async () => {
+    if (trackingStartedRef.current) return; // Éviter les démarrages multiples
+    trackingStartedRef.current = true;
 
     // ✅ Vérification consentement — log mais ne bloque pas complètement
     const hasConsent = consentMgr.current.canUseEyeTracking(studentId);
@@ -47,6 +52,7 @@ export function useEyeTracking(studentId: string, sessionId: string, profile?: S
         hasPermission: false,
         error:         null,
       }));
+      trackingStartedRef.current = false;
       return;
     }
 
@@ -64,6 +70,7 @@ export function useEyeTracking(studentId: string, sessionId: string, profile?: S
         hasPermission: false,
         error:         'Caméra non disponible — mode dégradé activé',
       }));
+      trackingStartedRef.current = false;
       return;
     }
 

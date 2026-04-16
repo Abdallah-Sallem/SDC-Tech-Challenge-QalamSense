@@ -17,7 +17,7 @@ export type NeurodivergenceType =
   | 'dyslexia' | 'dyscalculia' | 'adhd' | 'autism' | 'none' | 'unknown';
 
 export type ReadingLanguage  = 'ar' | 'fr' | 'mixed';
-export type ReadingDirection = 'rtl' | 'ltr';
+export type ReadingDirection = 'rtl' | 'ltr' | 'inherit';
 
 export interface StudentProfile {
   id:                   string;
@@ -59,7 +59,7 @@ export interface DifficultySignal {
   timestamp:  number;
 }
 
-export type FontFamily = 'OpenDyslexic' | 'AtkinsonHyperlegible' | 'inherit' | 'system';
+export type FontFamily = 'OpenDyslexic' | 'AtkinsonHyperlegible' | 'Amiri' | 'inherit' | 'system';
 export type ContrastLevel = 'normal' | 'high' | 'maximum';
 
 export interface AdaptationParams {
@@ -75,7 +75,7 @@ export interface AdaptationParams {
   transitionDuration: number;
 }
 
-// ✅ Ajout de 'language:changed' et 'bias:detected'
+// ✅ Ajout de 'language:changed' et 'bias:detected' et événements curseur
 export type QalamEventType =
   | 'gaze:metrics'
   | 'difficulty:detected'
@@ -89,7 +89,9 @@ export type QalamEventType =
   | 'consent:revoked'
   | 'language:changed'    // ✅ émis par BilingualHandler
   | 'bias:detected'       // ✅ émis par DifficultyDetector
-  | 'session:classified'; // ✅ émis par SessionClassifier
+  | 'session:classified'   // ✅ émis par SessionClassifier
+  | 'camera:started'       // ✅ émis quand la caméra démarre
+  | 'gaze:position';      // ✅ émis pour le curseur de regard
 
 export interface QalamEvent<T = unknown> {
   type:      QalamEventType;
@@ -128,8 +130,10 @@ export interface TeacherText {
 
 // ─── Classification des profils élève (SessionClassifier) ──────────────────
 // 5 Types scientifiques basés sur la littérature (Eye-Mind Hypothesis, études dyslexie/TDAH)
+// + 'unknown' pour la première session
 
 export type StudentClassification =
+  | 'unknown'             // Première session - pas encore de classification
   | 'dyslexia-visual'     // Difficulté de décodage visuel (fixation >400ms, régressions)
   | 'fatigue'             // Fatigue cognitive (clignements <12 ou >25/min)
   | 'attention'           // Problème d'attention/TDAH (saccades erratiques)

@@ -171,7 +171,7 @@ export const App: FC = () => {
           setTeacherTexts(prev => [...prev, full]);
         }}
         onAssignText={handleAssignText}
-        onBack={handleLogout}
+        onBack={() => setPage('home')}
       />
     </div>
   );
@@ -198,7 +198,7 @@ export const App: FC = () => {
     <Reader
       profile={activeProfile}
       text={activeText}
-      onExit={() => setPage('text-select')}
+      onExit={() => setPage('home')}
     />
   );
 
@@ -210,7 +210,7 @@ export const App: FC = () => {
         children={parent ? profiles.filter(p => p.parentId === parent.id) : []}
         onLinkChild={handleLinkChild}
         onDeleteData={() => alert('Suppression à implémenter')}
-        onBack={handleLogout}
+        onBack={() => setPage('home')}
       />
     </div>
   );
@@ -238,71 +238,171 @@ const TextSelectScreen: FC<{
   texts:       TeacherText[];
   onSelectText:(t: TeacherText) => void;
 }> = ({ studentName, texts, onSelectText }) => (
-  <div style={{ maxWidth: 480, margin: '0 auto', padding: '2rem 1rem', fontFamily: 'inherit' }}>
-    <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-      <div style={{
-        width: 64, height: 64, borderRadius: 16, background: '#E1F5EE',
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: 28, marginBottom: '0.75rem',
-      }}>ق</div>
-      <h1 style={{ fontSize: '1.4rem', fontWeight: 600, color: '#085041' }}>
-        Bonjour, {studentName} 👋
-      </h1>
-      <p style={{ color: '#888780', fontSize: '0.9rem', marginTop: 4 }}>
-        Quel texte veux-tu lire aujourd'hui ?
-      </p>
-    </div>
+  <div style={{
+    minHeight: '100vh',
+    background: 'linear-gradient(135deg, #F0F9F7 0%, #FAFAF8 100%)',
+    padding: '2rem 1rem',
+    fontFamily: 'inherit',
+  }}>
+    <div style={{
+      maxWidth: 520,
+      margin: '0 auto',
+    }}>
 
-    {texts.length > 0 ? (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {texts.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => onSelectText(t)}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '1rem',
-              padding: '1rem 1.25rem', border: '1.5px solid #D3D1C7',
-              borderRadius: 14, background: '#fff', cursor: 'pointer', textAlign: 'left',
-              transition: 'border-color 0.15s, box-shadow 0.15s',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.borderColor = '#1D9E75';
-              e.currentTarget.style.boxShadow   = '0 2px 8px rgba(29,158,117,0.15)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.borderColor = '#D3D1C7';
-              e.currentTarget.style.boxShadow   = 'none';
-            }}
-          >
-            <span style={{ fontSize: 28 }}>📄</span>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: '0.95rem', color: '#085041' }}>
-                {t.title}
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#888780', marginTop: 2 }}>
-                {t.language === 'ar' ? 'Arabe' : 'Français'}
-                {t.difficulty ? ` · ${t.difficulty}` : ''}
-                {` · Pour ${t.targetAge} ans`}
-              </div>
-            </div>
-            <span style={{ color: '#1D9E75', fontWeight: 500, fontSize: '0.85rem' }}>Lire →</span>
-          </button>
-        ))}
-      </div>
-    ) : (
+      {/* En-tête */}
       <div style={{
-        textAlign: 'center', padding: '3rem 1rem',
-        background: '#FAFAF8', borderRadius: 16, border: '1.5px dashed #D3D1C7',
+        textAlign: 'center',
+        marginBottom: '2.5rem',
+        animation: 'slideUp 0.6s ease-out',
       }}>
-        <div style={{ fontSize: 40, marginBottom: '0.75rem' }}>⏳</div>
-        <div style={{ fontWeight: 500, color: '#444441', marginBottom: 4 }}>
-          Pas encore de texte disponible
+        <div style={{
+          width: 72,
+          height: 72,
+          borderRadius: 18,
+          background: 'linear-gradient(135deg, #1D9E75 0%, #0F8860 100%)',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 32,
+          marginBottom: '1rem',
+          boxShadow: '0 10px 25px rgba(29, 158, 117, 0.2)',
+        }}>
+          ق
         </div>
-        <div style={{ fontSize: '0.85rem', color: '#888780' }}>
-          Ton enseignant n'a pas encore assigné de texte.
-        </div>
+        <h1 style={{
+          fontSize: '2rem',
+          fontWeight: 700,
+          color: '#085041',
+          margin: 0,
+          marginBottom: '0.75rem',
+        }}>
+          Bonjour, {studentName}! 👋
+        </h1>
+        <p style={{
+          color: '#78716F',
+          fontSize: '1rem',
+          margin: 0,
+          fontWeight: 400,
+        }}>
+          Quel texte veux-tu lire aujourd'hui ?
+        </p>
       </div>
-    )}
+
+      {texts.length > 0 ? (
+        <div style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+          marginBottom: '2rem',
+        }}>
+          {texts.map((t, idx) => (
+            <button
+              key={t.id}
+              onClick={() => onSelectText(t)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '1.25rem',
+                padding: '1.25rem 1.5rem',
+                border: '1px solid #E8E8E6',
+                borderRadius: 16,
+                background: '#FFFFFF',
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                boxShadow: '0 2px 4px rgba(0, 0, 0, 0.04)',
+                animation: `slideUp 0.5s ease-out ${idx * 0.1}s forwards`,
+                opacity: 0,
+              }}
+              onMouseEnter={(e) => {
+                (e.currentTarget as HTMLButtonElement).style.borderColor = '#1D9E75';
+                (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 12px 24px rgba(29, 158, 117, 0.15)';
+                (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-3px)';
+              }}
+              onMouseLeave={(e) => {
+                (e.currentTarget as HTMLButtonElement).style.borderColor = '#E8E8E6';
+                (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.04)';
+                (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)';
+              }}
+            >
+              {/* Icon */}
+              <div style={{
+                fontSize: 40,
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}>
+                📚
+              </div>
+
+              {/* Contenu */}
+              <div style={{ flex: 1 }}>
+                <div style={{
+                  fontWeight: 700,
+                  fontSize: '1.05rem',
+                  color: '#085041',
+                  marginBottom: '0.4rem',
+                }}>
+                  {t.title}
+                </div>
+                <div style={{
+                  fontSize: '0.85rem',
+                  color: '#A8A29E',
+                  display: 'flex',
+                  gap: '1rem',
+                  flexWrap: 'wrap',
+                  marginTop: '0.4rem',
+                }}>
+                  <span>
+                    {t.language === 'ar' ? '🇸🇦 Arabe' : '🇫🇷 Français'}
+                  </span>
+                  {t.difficulty && <span>📊 {t.difficulty}</span>}
+                  <span>🎂 {t.targetAge}+ ans</span>
+                </div>
+              </div>
+
+              {/* Flèche */}
+              <div style={{
+                fontSize: '1.5rem',
+                color: '#1D9E75',
+                fontWeight: 700,
+                transition: 'all 0.3s',
+              }}>
+                →
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div style={{
+          textAlign: 'center',
+          padding: '3rem 1.5rem',
+          background: '#FFFFFF',
+          borderRadius: 16,
+          border: '1px solid #E8E8E6',
+          animation: 'slideUp 0.6s ease-out',
+        }}>
+          <div style={{ fontSize: 48, marginBottom: '1rem' }}>📭</div>
+          <div style={{
+            fontWeight: 600,
+            color: '#085041',
+            marginBottom: '0.5rem',
+            fontSize: '1.05rem',
+          }}
+          >
+            Pas encore de texte disponible
+          </div>
+          <div style={{
+            fontSize: '0.85rem',
+            color: '#A8A29E',
+            marginTop: '0.5rem',
+          }}>
+            Ton enseignant n'a pas encore assigné de texte.
+          </div>
+        </div>
+      )}
+    </div>
   </div>
 );
 
@@ -319,43 +419,115 @@ const TopBar: FC<{ name: string; role: UserRole; onLogout: () => void }> = ({
   name, role, onLogout,
 }) => (
   <div style={{
-    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-    padding: '0.6rem 1.25rem', background: '#FFFFFF',
-    borderBottom: '1px solid #E8E8E6', position: 'sticky', top: 0, zIndex: 100,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '0.875rem 1.5rem',
+    background: 'linear-gradient(135deg, #FFFFFF 0%, #F9FFFE 100%)',
+    borderBottom: '1px solid #E8E8E6',
+    position: 'sticky',
+    top: 0,
+    zIndex: 100,
+    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)',
+    backdropFilter: 'blur(4px)',
   }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+    {/* Logo + Branding */}
+    <div style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.75rem',
+    }}>
       <div style={{
-        width: 30, height: 30, borderRadius: 8, background: '#E1F5EE',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: 14, fontWeight: 600, color: '#085041',
-      }}>ق</div>
-      <span style={{ fontSize: '0.9rem', fontWeight: 500, color: '#085041' }}>Qalam-Sense</span>
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        background: 'linear-gradient(135deg, #1D9E75 0%, #0F8860 100%)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 16,
+        fontWeight: 700,
+        color: '#FFFFFF',
+        boxShadow: '0 2px 8px rgba(29, 158, 117, 0.2)',
+      }}>
+        ق
+      </div>
+      <div>
+        <div style={{
+          fontSize: '0.95rem',
+          fontWeight: 700,
+          color: '#085041',
+          letterSpacing: '-0.3px',
+        }}>
+          Qalam-Sense
+        </div>
+        <div style={{
+          fontSize: '0.65rem',
+          color: '#78716F',
+          fontWeight: 500,
+        }}>
+          Lecture adaptée
+        </div>
+      </div>
     </div>
 
-    <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem' }}>
-      <div style={{ textAlign: 'right' }}>
-        <div style={{ fontSize: '0.85rem', fontWeight: 500, color: '#1A1A1A' }}>{name}</div>
-        <div style={{ fontSize: '0.75rem', color: '#888780' }}>{roleLabels[role]}</div>
+    {/* User Info + Actions */}
+    <div style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: '1.25rem',
+    }}>
+      <div style={{
+        textAlign: 'right',
+        paddingRight: '0.75rem',
+        borderRight: '1px solid #E8E8E6',
+      }}>
+        <div style={{
+          fontSize: '0.9rem',
+          fontWeight: 600,
+          color: '#085041',
+        }}>
+          {name}
+        </div>
+        <div style={{
+          fontSize: '0.75rem',
+          color: '#A8A29E',
+          marginTop: '0.125rem',
+          fontWeight: 500,
+        }}>
+          {roleLabels[role]}
+        </div>
       </div>
+
+      {/* Bouton déconnexion */}
       <button
         onClick={onLogout}
         style={{
-          padding: '0.4rem 0.875rem', border: '1px solid #D3D1C7',
-          borderRadius: 8, background: 'transparent', cursor: 'pointer',
-          fontSize: '0.8rem', color: '#5F5E5A',
+          padding: '0.5rem 1rem',
+          border: 'none',
+          borderRadius: 10,
+          background: '#F8F7F4',
+          cursor: 'pointer',
+          fontSize: '0.85rem',
+          color: '#78716F',
+          fontWeight: 600,
+          transition: 'all 0.2s',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.5rem',
         }}
         onMouseEnter={(e) => {
-          e.currentTarget.style.background  = '#FCEBEB';
-          e.currentTarget.style.borderColor = '#F09595';
-          e.currentTarget.style.color       = '#A32D2D';
+          (e.currentTarget as HTMLButtonElement).style.background = '#FCEBEB';
+          (e.currentTarget as HTMLButtonElement).style.color = '#A32D2D';
+          (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-1px)';
         }}
         onMouseLeave={(e) => {
-          e.currentTarget.style.background  = 'transparent';
-          e.currentTarget.style.borderColor = '#D3D1C7';
-          e.currentTarget.style.color       = '#5F5E5A';
+          (e.currentTarget as HTMLButtonElement).style.background = '#F8F7F4';
+          (e.currentTarget as HTMLButtonElement).style.color = '#78716F';
+          (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)';
         }}
       >
-        Déconnexion
+        🚪 Déconnexion
       </button>
     </div>
   </div>

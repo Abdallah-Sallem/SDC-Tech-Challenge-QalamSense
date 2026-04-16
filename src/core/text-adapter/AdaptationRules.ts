@@ -90,7 +90,7 @@ const REFERENCES: Record<string, ScientificReference[]> = {
  *
  * References : Zorzi 2012, Rello 2013, Morris 2016
  */
-const DYSLEXIA_ADAPTATIONS = {
+const DYSLEXIA_ADAPTATIONS: Record<AdaptationLevel, AdaptationParams> = {
   light: {
     fontFamily: 'inherit',
     fontSize: '1rem',
@@ -140,7 +140,7 @@ const DYSLEXIA_ADAPTATIONS = {
  *
  * Références : Benedetto 2013, Von der Malsburg 2017
  */
-const FATIGUE_ADAPTATIONS = {
+const FATIGUE_ADAPTATIONS: Record<AdaptationLevel, AdaptationParams> = {
   light: {
     fontFamily: 'inherit',
     fontSize: '1rem',
@@ -190,7 +190,7 @@ const FATIGUE_ADAPTATIONS = {
  *
  * Références : Fried 2014, Centre for ADHD Awareness Canada
  */
-const ATTENTION_ADAPTATIONS = {
+const ATTENTION_ADAPTATIONS: Record<AdaptationLevel, AdaptationParams> = {
   light: {
     fontFamily: 'inherit',
     fontSize: '1rem',
@@ -233,7 +233,7 @@ const ATTENTION_ADAPTATIONS = {
  * Adaptations pour DIFFICULTÉS MIXTES
  * Combinaison de 2+ types → adaptation la plus complète
  */
-const MIXED_ADAPTATIONS = {
+const MIXED_ADAPTATIONS: Record<AdaptationLevel, AdaptationParams> = {
   light: {
     fontFamily: 'AtkinsonHyperlegible',
     fontSize: '1.05rem',
@@ -276,7 +276,7 @@ const MIXED_ADAPTATIONS = {
  * Adaptations pour LECTURE TYPIQUE
  * Aucune difficulté détectée → adaptations préventives légères
  */
-const TYPICAL_ADAPTATIONS = {
+const TYPICAL_ADAPTATIONS: Record<AdaptationLevel, AdaptationParams> = {
   light: {
     fontFamily: 'inherit',
     fontSize: '1rem',
@@ -384,13 +384,15 @@ export class AdaptationEngine {
     switch (classification) {
       case 'dyslexia-visual':
         return DYSLEXIA_ADAPTATIONS;
-      case 'cognitive-fatigue':
+      case 'fatigue':
         return FATIGUE_ADAPTATIONS;
-      case 'attention-difficulty':
+      case 'attention':
         return ATTENTION_ADAPTATIONS;
-      case 'mixed-difficulty':
+      case 'line-tracking':
+        return TYPICAL_ADAPTATIONS;
+      case 'mixed':
         return MIXED_ADAPTATIONS;
-      case 'typical-reader':
+      case 'unknown':
       default:
         return TYPICAL_ADAPTATIONS;
     }

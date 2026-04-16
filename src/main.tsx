@@ -7,6 +7,7 @@
  import React from 'react'
  import ReactDOM from 'react-dom/client'
  import { App } from './App'
+ import './ui/styles/design-system.css'
  import './ui/styles/global.css'
  import './ui/styles/adaptation-tokens.css'
  import './ui/styles/rtl-ltr.css'

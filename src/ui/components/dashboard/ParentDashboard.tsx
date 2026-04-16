@@ -66,23 +66,70 @@ function diffLabel(level: number): string {
 
 function classificationLabel(type: string | undefined): string {
   const labels: Record<string, string> = {
+    'unknown': 'Non classifié',
     'dyslexia-visual': 'Dyslexie visuelle',
-    'cognitive-fatigue': 'Fatigue cognitive',
-    'attention-difficulty': 'Difficulté d\'attention',
-    'mixed-difficulty': 'Profil mixte',
+    'fatigue': 'Fatigue cognitive',
+    'attention': 'Difficulté d\'attention',
+    'line-tracking': 'Suivi de ligne',
+    'mixed': 'Profil mixte',
   };
   return labels[type ?? ''] ?? 'Non classifié';
 }
 
 function classificationColor(type: string | undefined): string {
   const colors: Record<string, string> = {
-    'dyslexia-visual': '#8B5CF6',
-    'cognitive-fatigue': '#F59E0B',
-    'attention-difficulty': '#EF4444',
-    'mixed-difficulty': '#EC4899',
+    'unknown': '#6B7280',              // Gris
+    'dyslexia-visual': '#8B5CF6',     // Violet
+    'fatigue': '#F59E0B',             // Orange
+    'attention': '#EF4444',           // Rouge
+    'line-tracking': '#10B981',       // Vert
+    'mixed': '#EC4899',               // Rose
   };
   return colors[type ?? ''] ?? '#6B7280';
 }
+
+// ✅ Composant pour afficher les scores de difficulté (métriques de classification)
+const MetricsDisplay: FC<{ 
+  scores?: { dyslexia: number; fatigue: number; attention: number; lineTracking: number } 
+}> = ({ scores }) => {
+  if (!scores) return null;
+
+  const metrics = [
+    { label: 'Dyslexie', value: scores.dyslexia, color: '#8B5CF6' },
+    { label: 'Fatigue', value: scores.fatigue, color: '#F59E0B' },
+    { label: 'Attention', value: scores.attention, color: '#EF4444' },
+    { label: 'Suivi ligne', value: scores.lineTracking, color: '#10B981' },
+  ];
+
+  return (
+    <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid #E8E8E6' }}>
+      <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 8, fontWeight: 500 }}>
+        📊 Métriques de classification
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        {metrics.map(m => (
+          <div key={m.label} style={{ background: '#F8F7F4', borderRadius: 8, padding: '0.6rem 0.75rem' }}>
+            <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 4, fontWeight: 500 }}>
+              {m.label}
+            </div>
+            {/* Barre de progression */}
+            <div style={{
+              width: '100%', height: '6px', background: '#E8E8E6', borderRadius: 3, overflow: 'hidden', marginBottom: 2,
+            }}>
+              <div style={{
+                width: `${m.value * 100}%`, height: '100%', background: m.color, transition: 'width 0.3s',
+              }} />
+            </div>
+            {/* Pourcentage */}
+            <div style={{ fontSize: '0.7rem', color: '#085041', fontWeight: 600 }}>
+              {Math.round(m.value * 100)}%
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 // ── Interfaces ────────────────────────────────────────────────────────────────
 interface DashboardStats {
@@ -120,6 +167,7 @@ const ChildDetail: FC<{
   const [loading,    setLoading]    = useState(true);
   const [dbError,    setDbError]    = useState(false);
   const [activeTab,  setActiveTab]  = useState<'stats' | 'sessions' | 'camera'>('stats');
+  const [selectedSession, setSelectedSession] = useState<ReadingSession | null>(null);
 
   const [consentMgr]               = useState(() => new ConsentManager());
   const [eyeConsent,  setEyeConsent]  = useState(false);
@@ -137,33 +185,45 @@ const ChildDetail: FC<{
   }, [child.id]);
 
   // Charger sessions depuis LocalDB
+  const loadSessions = async () => {
+    try {
+      const encryptor = new Encryptor();
+      // 🔐 Utiliser FIXED_SALT (pas aléatoire) pour cohérence déchiffrement
+      await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
+      const db   = new LocalDB(encryptor);
+      await db.open();
+      const repo = new SessionRepository(db);
+
+      const [s, list] = await Promise.all([
+        repo.getStats(child.id),
+        repo.findByStudent(child.id),
+      ]);
+
+      setStats(s);
+      setSessions(list.sort((a, b) =>
+        new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
+      ));
+    } catch {
+      setDbError(true);
+      setStats({ totalSessions: 0, avgDifficulty: 0, totalWordsRead: 0, mostCommonLanguage: child.language });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const load = async () => {
-      try {
-        const encryptor = new Encryptor();
-        // 🔐 Utiliser FIXED_SALT (pas aléatoire) pour cohérence déchiffrement
-        await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
-        const db   = new LocalDB(encryptor);
-        await db.open();
-        const repo = new SessionRepository(db);
+    loadSessions();
+  }, [child.id]);
 
-        const [s, list] = await Promise.all([
-          repo.getStats(child.id),
-          repo.findByStudent(child.id),
-        ]);
-
-        setStats(s);
-        setSessions(list.sort((a, b) =>
-          new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-        ));
-      } catch {
-        setDbError(true);
-        setStats({ totalSessions: 0, avgDifficulty: 0, totalWordsRead: 0, mostCommonLanguage: child.language });
-      } finally {
-        setLoading(false);
-      }
+  // ✅ Écouter les mises à jour de classification pour recharger automatiquement
+  useEffect(() => {
+    const unsubscribe = EventBus.on('session:classified', (event) => {
+      console.info('[ParentDashboard:ChildDetail] Session classifiée, rechargeant les données...');
+      loadSessions();
+    });
+    return () => {
+      unsubscribe();
     };
-    load();
   }, [child.id]);
 
   const handleSaveConsent = () => {
@@ -306,6 +366,11 @@ const ChildDetail: FC<{
                 </div>
               </div>
 
+              {/* ✅ Afficher les métriques de classification si la dernière session les a */}
+              {sessions.length > 0 && sessions[0].classification?.difficultyScores && (
+                <MetricsDisplay scores={sessions[0].classification.difficultyScores} />
+              )}
+
               {/* Stats tendance */}
               {sessions.length >= 3 && (
                 <div style={{
@@ -371,7 +436,7 @@ const ChildDetail: FC<{
       )}
 
       {/* ── Toutes les sessions ───────────────────────────────── */}
-      {activeTab === 'sessions' && (
+      {activeTab === 'sessions' && !selectedSession && (
         sessions.length === 0 ? (
           <div style={{
             textAlign: 'center', padding: '2rem', background: '#FAFAF8',
@@ -383,11 +448,25 @@ const ChildDetail: FC<{
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {sessions.map((s, i) => (
-              <div key={s.id} style={{
-                padding: '0.875rem 1rem', background: '#fff',
-                border: `1px solid ${s.averageDifficultyLevel > 0.6 ? '#F09595' : '#E8E8E6'}`,
-                borderRadius: 10,
-              }}>
+              <div
+                key={s.id}
+                onClick={() => setSelectedSession(s)}
+                style={{
+                  padding: '0.875rem 1rem', background: '#fff',
+                  border: `1px solid ${s.averageDifficultyLevel > 0.6 ? '#F09595' : '#E8E8E6'}`,
+                  borderRadius: 10, cursor: 'pointer', transition: 'all 0.2s',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
+                  transform: 'translateY(0)', 
+                }}
+                onMouseEnter={(e) => {
+                  (e.currentTarget as HTMLDivElement).style.boxShadow = '0 4px 12px rgba(0,0,0,0.08)';
+                  (e.currentTarget as HTMLDivElement).style.transform = 'translateY(-2px)';
+                }}
+                onMouseLeave={(e) => {
+                  (e.currentTarget as HTMLDivElement).style.boxShadow = '0 1px 2px rgba(0,0,0,0.02)';
+                  (e.currentTarget as HTMLDivElement).style.transform = 'translateY(0)';
+                }}
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                   <span style={{ fontWeight: 500, fontSize: '0.9rem', color: '#085041' }}>
                     Session {sessions.length - i}
@@ -437,11 +516,203 @@ const ChildDetail: FC<{
                       ⚠️ Difficulté élevée
                     </span>
                   )}
+                  {s.classification && (
+                    <span style={{
+                      fontSize: '0.72rem', padding: '2px 8px',
+                      background: classificationColor(s.classification.classification) + '30',
+                      color: classificationColor(s.classification.classification), borderRadius: 99, fontWeight: 500,
+                    }}>
+                      {classificationLabel(s.classification.classification)}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: '0.7rem', color: '#888780', marginTop: 8, paddingTop: 8, borderTop: '1px solid #E8E8E6' }}>
+                  Cliquer pour voir les détails →
                 </div>
               </div>
             ))}
           </div>
         )
+      )}
+
+      {/* ── Modal: Détails d'une session ───────────────────────────────── */}
+      {selectedSession && (
+        <div style={{
+          background: 'linear-gradient(135deg, #FFFFFF 0%, #F9FFFE 100%)',
+          borderRadius: 14,
+          border: '1px solid #E8E8E6',
+          padding: '1.5rem',
+          animation: 'slideUp 0.3s ease-out',
+          boxShadow: '0 10px 30px rgba(0,0,0,0.1)',
+          position: 'relative',
+          zIndex: 10,
+        }}>
+          {/* Bouton retour rapide */}
+          <button
+            onClick={() => setSelectedSession(null)}
+            style={{
+              position: 'absolute',
+              top: '1rem',
+              right: '1rem',
+              background: 'transparent',
+              border: 'none',
+              fontSize: '1.8rem',
+              cursor: 'pointer',
+              color: '#1D9E75',
+              transition: 'all 0.2s',
+              padding: '0.5rem',
+            }}
+            onMouseEnter={(e) => {
+              (e.currentTarget as HTMLButtonElement).style.transform = 'scale(1.2) rotate(90deg)';
+              (e.currentTarget as HTMLButtonElement).style.color = '#0F8860';
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLButtonElement).style.transform = 'scale(1) rotate(0deg)';
+              (e.currentTarget as HTMLButtonElement).style.color = '#1D9E75';
+            }}
+            title="Fermer"
+          >
+            ✕
+          </button>
+
+          {/* En-tête */}
+          <div style={{ marginBottom: '1.5rem', paddingRight: '2.5rem' }}>
+            <h3 style={{ fontSize: '1.2rem', fontWeight: 700, color: '#085041', margin: 0, marginBottom: '0.5rem' }}>
+              📊 Détails de la session
+            </h3>
+            <p style={{ fontSize: '0.85rem', color: '#78716F', margin: 0 }}>
+              {new Date(selectedSession.startedAt).toLocaleDateString('fr-FR', {
+                weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+              })} à {new Date(selectedSession.startedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+            </p>
+          </div>
+
+          {/* Grille de métriques principales */}
+          <div style={{
+            display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: '1.5rem',
+          }}>
+            {[
+              { icon: '📖', label: 'Mots lus', value: String(selectedSession.wordsRead) },
+              {
+                icon: '⏱️', label: 'Durée', value: formatDuration(selectedSession.startedAt, selectedSession.endedAt)
+              },
+              {
+                icon: '💨', label: 'Vitesse', value: selectedSession.endedAt
+                  ? `${Math.round((selectedSession.wordsRead * 60000) / (new Date(selectedSession.endedAt).getTime() - new Date(selectedSession.startedAt).getTime()))} wpm`
+                  : '—'
+              },
+              {
+                icon: '📊', label: 'Difficulté', value: diffLabel(selectedSession.averageDifficultyLevel),
+                valueColor: diffColor(selectedSession.averageDifficultyLevel)
+              },
+            ].map((m, idx) => (
+              <div key={idx} style={{
+                background: '#F8F7F4', borderRadius: 12, padding: '1rem', textAlign: 'center',
+                border: '1px solid #E8E8E6',
+              }}>
+                <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>{m.icon}</div>
+                <div style={{ fontSize: '0.72rem', color: '#888780', marginBottom: 4, fontWeight: 500 }}>{m.label}</div>
+                <div style={{
+                  fontWeight: 700, fontSize: '1rem', color: m.valueColor ?? '#085041'
+                }}>
+                  {m.value}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Classification et métriques si disponibles */}
+          {selectedSession.classification && (
+            <div style={{
+              background: classificationColor(selectedSession.classification.classification) + '12',
+              border: `2px solid ${classificationColor(selectedSession.classification.classification)}40`,
+              borderRadius: 12, padding: '1rem', marginBottom: '1.5rem',
+            }}>
+              <div style={{
+                fontSize: '0.9rem', fontWeight: 700,
+                color: classificationColor(selectedSession.classification.classification), marginBottom: 10,
+              }}>
+                🎯 Classification détectée
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                <div>
+                  <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Profil
+                  </div>
+                  <div style={{
+                    fontWeight: 700, fontSize: '0.95rem',
+                    color: classificationColor(selectedSession.classification.classification)
+                  }}>
+                    {classificationLabel(selectedSession.classification.classification)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Confiance
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#1D9E75' }}>
+                    {Math.round(selectedSession.classification.confidence * 100)}%
+                  </div>
+                </div>
+              </div>
+              {/* Barres de scores */}
+              <MetricsDisplay scores={selectedSession.classification.difficultyScores} />
+            </div>
+          )}
+
+          {/* Informations supplémentaires */}
+          <div style={{
+            display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: '1.5rem',
+            padding: '1rem',
+            background: '#F8F7F4',
+            borderRadius: 10,
+          }}>
+            {[
+              { label: 'Langue de lecture', value: selectedSession.language === 'ar' ? '🇸🇦 Arabe' : '🇫🇷 Français' },
+              { label: 'Adaptations', value: `${selectedSession.adaptationsApplied.length} appliquée(s)` },
+            ].map((info, idx) => (
+              <div key={idx}>
+                <div style={{ fontSize: '0.75rem', color: '#888780', marginBottom: 6, fontWeight: 600 }}>{info.label}</div>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: '#085041' }}>{info.value}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Bouton retour prominent */}
+          <button
+            onClick={() => setSelectedSession(null)}
+            style={{
+              width: '100%',
+              padding: '0.9rem',
+              background: 'linear-gradient(135deg, #E1F5EE 0%, #D4F1E8 100%)',
+              color: '#085041',
+              border: '2px solid #1D9E75',
+              borderRadius: 12,
+              fontWeight: 700,
+              fontSize: '0.95rem',
+              cursor: 'pointer',
+              transition: 'all 0.3s',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.5rem',
+            }}
+            onMouseEnter={(e) => {
+              (e.currentTarget as HTMLButtonElement).style.background = '#1D9E75';
+              (e.currentTarget as HTMLButtonElement).style.color = '#FFFFFF';
+              (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-2px)';
+              (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 6px 16px rgba(29, 158, 117, 0.3)';
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLButtonElement).style.background = 'linear-gradient(135deg, #E1F5EE 0%, #D4F1E8 100%)';
+              (e.currentTarget as HTMLButtonElement).style.color = '#085041';
+              (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)';
+              (e.currentTarget as HTMLButtonElement).style.boxShadow = 'none';
+            }}
+          >
+            ← Retour à la liste des sessions
+          </button>
+        </div>
       )}
 
       {/* ── Caméra / Consentement ─────────────────────────────── */}
@@ -540,19 +811,27 @@ export const ParentDashboard: FC<ParentDashboardProps> = ({
     const unsubscribe = EventBus.on<StudentProfile>('profile:updated', (event) => {
       console.info('[ParentDashboard] Profil mis à jour détecté:', event.payload.name);
       // Mettre à jour la liste des enfants si le profil a changé
-      const updatedChild = children.find(c => c.id === event.payload.id);
-      if (updatedChild) {
-        // Marquer qu'une mise à jour est nécessaire
-        setNeedsRefresh(true);
-        // Rafraîchir automatiquement après un délai
-        setTimeout(() => setNeedsRefresh(false), 3000);
+      const updatedChildren = children.map(c => 
+        c.id === event.payload.id 
+          ? { ...c, classification: event.payload.classification, classificationConfidence: event.payload.classificationConfidence }
+          : c
+      );
+      
+      // Mettre à jour le profil sélectionné aussi
+      if (selected && selected.id === event.payload.id) {
+        setSelected({ ...selected, classification: event.payload.classification, classificationConfidence: event.payload.classificationConfidence });
       }
+      
+      // Marquer qu'une mise à jour est nécessaire
+      setNeedsRefresh(true);
+      // Rafraîchir automatiquement après un délai
+      setTimeout(() => setNeedsRefresh(false), 3000);
     });
 
     return () => {
       unsubscribe();
     };
-  }, [children]);
+  }, [children, selected]);
 
   const handleLink = async () => {
     if (!childIdInput.trim()) return;

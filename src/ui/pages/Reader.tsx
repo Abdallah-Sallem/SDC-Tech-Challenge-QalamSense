@@ -30,7 +30,8 @@ import type {
   DifficultySignal,
   GazeMetrics,
   ClassificationOutput,
-  AdaptationParams
+  AdaptationParams,
+  NeurodivergenceType,
 } from '../../shared/types';
 
 interface ReaderPageProps {
@@ -49,6 +50,20 @@ const FIXED_SALT = new Uint8Array([
   0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,
   0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22,
 ]);
+
+// ✅ Mappage : StudentClassification → NeurodivergenceType[]
+// Permet de mettre à jour le diagnostic de l'élève quand une classification est trouvée
+function classificationToNeurodivergenceTypes(classification: string): NeurodivergenceType[] {
+  const mapping: Record<string, NeurodivergenceType[]> = {
+    'dyslexia-visual': ['dyslexia'],
+    'attention': ['adhd'],
+    'fatigue': [],  // Fatigue seule n'est pas une neurodivergence diagnostiquée
+    'line-tracking': [],  // Line-tracking seule n'est pas une neurodivergence
+    'mixed': [],  // Garder les types existants (pas d'override)
+    'unknown': [],  // Pas de diagnostic
+  };
+  return mapping[classification] ?? [];
+}
 
 export const Reader: React.FC<ReaderPageProps> = ({
   profile,
@@ -100,9 +115,12 @@ export const Reader: React.FC<ReaderPageProps> = ({
         // ── Charger la classification existante du profil ───────────────
         const currentProfile = await profileRepoRef.current.findById(profile.id);
         const sessions = await repoRef.current.findByStudent(profile.id);
-        
+
         // Si le profil a déjà une classification, la restaurer
         if (currentProfile?.classification && currentProfile?.classificationConfidence !== undefined) {
+          // Compter les sessions classifiées (sessions avec classification sauvegardée)
+          const classifiedSessions = sessions.filter(s => s.classification !== undefined);
+          const sessionCount = Math.max(classifiedSessions.length + 1, 1);
           const restoredClassification: ClassificationOutput = {
             classification: currentProfile.classification,
             confidence: currentProfile.classificationConfidence,
@@ -112,13 +130,14 @@ export const Reader: React.FC<ReaderPageProps> = ({
               attention: 0,
               lineTracking: 0,
             },
-            recommendedTier: currentProfile.classificationConfidence > 0.7 ? 'strong' : 
+            recommendedTier: currentProfile.classificationConfidence > 0.7 ? 'strong' :
                            currentProfile.classificationConfidence > 0.5 ? 'moderate' : 'light',
-            sessionCount: sessions.length,
-            needsMoreData: sessions.length < 3,
+            sessionCount: sessionCount,
+            needsMoreData: sessionCount < 2,
           };
           setClassification(restoredClassification);
-          classifierRef.current = new SessionClassifier();
+          // ⚠️ NE PAS créer un nouveau SessionClassifier - garder l'instance existante
+          // pour préserver les métriques accumulées des sessions précédentes
         }
 
         // ── Créer la session de lecture ───────────────────────────────
@@ -218,10 +237,22 @@ export const Reader: React.FC<ReaderPageProps> = ({
       // ── Étape 5 : Mettre à jour le profil élève (optionnel) ──────────
       // Si la DB chiffrée n'est pas disponible, on continue quand même
       if (profileRepoRef.current) {
+        // ✅ Mapper classification → neurodivergenceTypes
+        // Si une classification est trouvée, mettre à jour le diagnostic
+        let updatedNeurodivergenceTypes = profile.neurodivergenceTypes;
+        if (classificationResult.classification !== 'unknown' && classificationResult.classification !== 'mixed') {
+          // Classification claire et unique → remplacer le diagnostic
+          updatedNeurodivergenceTypes = classificationToNeurodivergenceTypes(classificationResult.classification);
+        } else if (classificationResult.classification === 'mixed') {
+          // Profil mixte → garder les types connus existants
+          updatedNeurodivergenceTypes = profile.neurodivergenceTypes;
+        }
+
         const updatedProfile: Partial<StudentProfile> = {
           classification: classificationResult.classification,
           classificationConfidence: classificationResult.confidence,
           adaptationThreshold: newThreshold,
+          neurodivergenceTypes: updatedNeurodivergenceTypes, // ✅ Mettre à jour aussi le diagnostic
         };
 
         try {
@@ -250,10 +281,17 @@ export const Reader: React.FC<ReaderPageProps> = ({
       }, actualSessionIdRef.current);
 
       // ── Émettre événement de profil mis à jour (pour les dashboards) ─────
+      // ✅ Inclure les neurodivergenceTypes mises à jour
+      let updatedNeurodivergenceTypes = profile.neurodivergenceTypes;
+      if (classificationResult.classification !== 'unknown' && classificationResult.classification !== 'mixed') {
+        updatedNeurodivergenceTypes = classificationToNeurodivergenceTypes(classificationResult.classification);
+      }
+
       EventBus.emit('profile:updated', {
         ...profile,
         classification: classificationResult.classification,
         classificationConfidence: classificationResult.confidence,
+        neurodivergenceTypes: updatedNeurodivergenceTypes, // ✅ Inclure le diagnostic mis à jour
       }, profile.id);
 
       // ── Mettre à jour l'état local ──────────────────────────────────
@@ -320,39 +358,51 @@ export const Reader: React.FC<ReaderPageProps> = ({
 
   const getRecommendedAdaptations = useCallback((): Partial<AdaptationParams> => {
     // Si on a une classification → utiliser les adaptations spécifiques
-    if (classification) {
+    if (classification && classification.classification !== 'unknown') {
       const type = classification.classification;
       const tier = classification.recommendedTier;
 
       // ── Mappage Classification → Adaptations CSS ──────────────────────────
+      // CORRESPOND AUX TYPES DU SessionClassifier ET types.ts
       const adaptationPresets: Record<string, Record<string, Partial<AdaptationParams>>> = {
         'dyslexia-visual': {
-          light: { fontFamily: 'inherit', lineHeight: 1.8, letterSpacing: '0.05em' },
-          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.0, letterSpacing: '0.1em' },
-          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.4, letterSpacing: '0.15em', fontSize: '1.15rem' },
+          light: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 1.8, letterSpacing: '0.05em' },
+          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.0, letterSpacing: '0.08em' },
+          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.4, letterSpacing: '0.12em', fontSize: '1.1rem' },
         },
-        'cognitive-fatigue': {
+        'fatigue': {
           light: { lineHeight: 1.8, backgroundColor: '#FFFEF5' },
-          moderate: { backgroundColor: '#FFF8E7', textColor: '#2D2D2A' },
-          strong: { backgroundColor: '#F0F4FF', contrastLevel: 'high' },
+          moderate: { backgroundColor: '#FFF8E7', lineHeight: 1.9 },
+          strong: { backgroundColor: '#F0F4FF', lineHeight: 2.0, contrastLevel: 'high' },
         },
-        'attention-difficulty': {
-          light: { wordSpacing: '0.1em', letterSpacing: '0.05em' },
-          moderate: { wordSpacing: '0.2em', letterSpacing: '0.1em', lineHeight: 2.0 },
-          strong: { fontFamily: 'OpenDyslexic', wordSpacing: '0.35em', lineHeight: 2.4 },
+        'attention': {
+          light: { wordSpacing: '0.1em', letterSpacing: '0.05em', lineHeight: 1.8 },
+          moderate: { wordSpacing: '0.15em', letterSpacing: '0.08em', lineHeight: 2.0 },
+          strong: { fontFamily: 'OpenDyslexic', wordSpacing: '0.25em', letterSpacing: '0.1em', lineHeight: 2.2 },
         },
-        'mixed-difficulty': {
+        'line-tracking': {
+          light: { lineHeight: 1.9, letterSpacing: '0.03em' },
+          moderate: { lineHeight: 2.1, letterSpacing: '0.05em', wordSpacing: '0.08em' },
+          strong: { lineHeight: 2.3, letterSpacing: '0.08em', wordSpacing: '0.12em' },
+        },
+        'mixed': {
           light: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.0, backgroundColor: '#FFF8E1' },
-          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.3, letterSpacing: '0.1em', backgroundColor: '#FFF3CD' },
-          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.6, letterSpacing: '0.12em', backgroundColor: '#F0F4FF', fontSize: '1.15rem', contrastLevel: 'maximum' },
+          moderate: { fontFamily: 'AtkinsonHyperlegible', lineHeight: 2.2, letterSpacing: '0.08em', backgroundColor: '#FFF3CD' },
+          strong: { fontFamily: 'OpenDyslexic', lineHeight: 2.4, letterSpacing: '0.1em', backgroundColor: '#F0F4FF', fontSize: '1.1rem' },
         },
       };
 
-      return adaptationPresets[type]?.[tier] ?? { fontFamily: 'inherit', lineHeight: 1.6 };
+      return adaptationPresets[type]?.[tier] ?? getDefaultAdaptationsByProfile();
     }
 
-    // Pas de classification → utiliser les adaptations de base du profil
-    return getDefaultAdaptationsByProfile();
+    // Pas de classification ou 'unknown' → utiliser les adaptations de base du profil
+    // Pour 'unknown', appliquer des adaptations légères préventives
+    const defaultAdaptations = getDefaultAdaptationsByProfile();
+    return {
+      ...defaultAdaptations,
+      lineHeight: Math.max(defaultAdaptations.lineHeight || 1.6, 1.8),
+      letterSpacing: defaultAdaptations.letterSpacing || '0.03em',
+    };
   }, [classification, getDefaultAdaptationsByProfile]);
 
   return (
@@ -373,20 +423,20 @@ export const Reader: React.FC<ReaderPageProps> = ({
       }}>
         <button
           onClick={onExit}
-          disabled={isClassifying}
+          disabled={isClassifying || sessionComplete}
           style={{
             padding: '0.4rem 0.875rem',
             border: '1px solid #D3D1C7',
             borderRadius: 8,
-            background: isClassifying ? '#F0F0F0' : 'transparent',
-            cursor: isClassifying ? 'not-allowed' : 'pointer',
+            background: (isClassifying || sessionComplete) ? '#F0F0F0' : 'transparent',
+            cursor: (isClassifying || sessionComplete) ? 'not-allowed' : 'pointer',
             fontSize: '0.85rem',
-            color: isClassifying ? '#B4B2A9' : '#5F5E5A',
-            opacity: isClassifying ? 0.6 : 1,
+            color: (isClassifying || sessionComplete) ? '#B4B2A9' : '#5F5E5A',
+            opacity: (isClassifying || sessionComplete) ? 0.6 : 1,
             transition: 'all 0.2s',
           }}
         >
-          {isClassifying ? '💾 Sauvegarde...' : '← Retour'}
+          {isClassifying ? '💾 Sauvegarde...' : sessionComplete ? '⏳ Retour...' : '← Retour'}
         </button>
 
         <span style={{ fontSize: '0.85rem', fontWeight: 500, color: '#444441' }}>
@@ -526,20 +576,24 @@ export const Reader: React.FC<ReaderPageProps> = ({
 
 function getClassificationColor(classification: string): string {
   const colors: Record<string, string> = {
-    'dyslexia-visual': '#8B5CF6',      // Violet
-    'cognitive-fatigue': '#F59E0B',    // Orange
-    'attention-difficulty': '#EF4444',  // Rouge
-    'mixed-difficulty': '#EC4899',      // Rose
+    'unknown': '#6B7280',              // Gris
+    'dyslexia-visual': '#8B5CF6',     // Violet
+    'fatigue': '#F59E0B',             // Orange
+    'attention': '#EF4444',           // Rouge
+    'line-tracking': '#10B981',       // Vert
+    'mixed': '#EC4899',               // Rose
   };
   return colors[classification] ?? '#6B7280';
 }
 
 function formatClassification(classification: string): string {
   const labels: Record<string, string> = {
+    'unknown': 'Non classifié',
     'dyslexia-visual': 'Dyslexie visuelle',
-    'cognitive-fatigue': 'Fatigue cognitive',
-    'attention-difficulty': 'Difficulté attention',
-    'mixed-difficulty': 'Comorbidité',
+    'fatigue': 'Fatigue cognitive',
+    'attention': 'Difficulté attention',
+    'line-tracking': 'Suivi de ligne',
+    'mixed': 'Profil mixte',
   };
   return labels[classification] ?? classification;
 }

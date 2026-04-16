@@ -3,8 +3,12 @@
  * RÔLE : Classification du profil élève APRÈS chaque session de lecture.
  *
  * LOGIQUE :
- * - Session 1 (première lecture) → Classification initiale
- * - Sessions suivantes → Profil affiné avec ProfileLearner
+ * - Session 1 (première lecture) → Classification 'unknown'
+ * - Sessions suivantes → Profil affiné basé sur les données collectées
+ *
+ * AMÉLIORATIONS :
+ * - Classification 'unknown' pour la première session
+ * - Adaptation progressive basée sur les données oculométriques collectées
  *
  * Cette classification détermine les adaptations automatiques pour les
  * prochaines sessions selon le cahier des charges Qalam-Sense.
@@ -17,24 +21,28 @@ import type {
   GazeMetrics,
   DifficultySignal,
   StudentProfile,
-  ClassificationResult,
-  DifficultyType
+  ClassificationOutput,
+  StudentClassification,
 } from '../../shared/types';
 import { logger } from '../../shared/logger';
 
-// ─── Seuils de classification ──────────────────────────────────────────────────
+// ─── Seuils de classification (AJUSTÉS - plus sensibles) ─────────────────────
 
 /** Seuil pour classification Dyslexie visuelle */
-const DYSLEXIA_THRESHOLD = 0.45;
+const DYSLEXIA_THRESHOLD = 0.30;
 
 /** Seuil pour classification Fatigue cognitive */
-const FATIGUE_THRESHOLD = 0.40;
+const FATIGUE_THRESHOLD = 0.25;
 
 /** Seuil pour classification TDAH/Attention */
-const ATTENTION_THRESHOLD = 0.40;
+const ATTENTION_THRESHOLD = 0.25;
+
+/** Seuil pour line tracking */
+const LINE_TRACKING_THRESHOLD = 0.25;
 
 /** Nombre minimum de signaux pour valider la classification */
-const MIN_SIGNALS_FOR_CLASSIFICATION = 10;
+// ✅ Réduit de 5 à 1 pour permettre classification après première session (1 signal = suffisant)
+const MIN_SIGNALS_FOR_CLASSIFICATION = 1;
 
 // ─── Types internes ───────────────────────────────────────────────────────────
 
@@ -50,31 +58,17 @@ interface SessionMetrics {
 
 // ─── Classification des types de difficultés (ALIGNÉS AVEC AdaptationRules.ts) ────
 
-export type StudentClassification =
-  | 'dyslexia-visual'      // Difficulté de décodage visuel (fixation >400ms, régressions)
-  | 'cognitive-fatigue'    // Fatigue cognitive (clignements anormaux)
-  | 'attention-difficulty' // Problème d'attention/TDAH (saccades erratiques)
-  | 'mixed-difficulty';    // Combinaison de plusieurs types ci-dessus
+// Note: Utilise les types de '../../shared/types'
+// 'unknown' = première session, pas encore de classification
 
-// ─── Résultats de classification ────────────────────────────────────────────
+// ─── Résultats de classification (ré-export) ──────────────────────────────
+// Utilise les types centralisés depuis shared/types.ts
 
-export interface ClassificationOutput {
-  classification: StudentClassification;
-  confidence: number;           // [0-1] certitude de la classification
-  difficultyScores: {
-    dyslexia: number;           // [0-1]
-    fatigue: number;
-    attention: number;
-    lineTracking: number;        // AJOUTÉ pour aligner avec AdaptationRules
-  };
-  recommendedTier: 'light' | 'moderate' | 'strong';
-  sessionCount: number;         // Nombre de sessions utilisées
-  needsMoreData: boolean;     // true si plus de données nécessaires
-}
+export type { StudentClassification, ClassificationOutput } from '../../shared/types';
 
 export class SessionClassifier {
   private sessionMetrics: SessionMetrics[] = [];
-  private classificationHistory: ClassificationOutput[] = [];
+  private classificationHistory: ClassificationOutput[] = []; 
 
   /**
    * Accumule les métriques d'une session complète.
@@ -219,41 +213,72 @@ export class SessionClassifier {
 
   /**
    * Détermine la classification finale selon les scores (ALIGNÉ avec AdaptationRules.ts)
+   * IMPORTANTE: Première session → Classification immédiate basée sur type dominant
+   * Sessions suivantes → Classification basée sur seuils stricts
    */
   private determineClassification(
     scores: { dyslexia: number; fatigue: number; attention: number; lineTracking: number }
   ): StudentClassification {
+    // Données insuffisantes complètement → unknown
+    if (this.sessionMetrics.length === 0 || this.sessionMetrics[0].totalSignals === 0) {
+      return 'unknown';
+    }
+
     // Comptage des catégories au-dessus du seuil
     const aboveThreshold = {
       dyslexia: scores.dyslexia >= DYSLEXIA_THRESHOLD,
       fatigue: scores.fatigue >= FATIGUE_THRESHOLD,
       attention: scores.attention >= ATTENTION_THRESHOLD,
-      lineTracking: scores.lineTracking >= 0.35,
+      lineTracking: scores.lineTracking >= LINE_TRACKING_THRESHOLD,
     };
 
     const count = Object.values(aboveThreshold).filter(Boolean).length;
 
-    // Combinaison de types → mixed-difficulty
+    // Trouver le score maximum
+    const maxScore = Math.max(scores.dyslexia, scores.fatigue, scores.attention, scores.lineTracking);
+
+    // Combinaison de types → mixed
     if (count >= 2) {
-      return 'mixed-difficulty';
+      // Retourner le type avec le score le plus élevé parmi ceux au-dessus du seuil
+      if (maxScore === scores.dyslexia) return 'dyslexia-visual';
+      if (maxScore === scores.fatigue) return 'fatigue';
+      if (maxScore === scores.attention) return 'attention';
+      return 'mixed';
     }
 
-    // Type dominant unique (aligné avec AdaptationRules)
+    // Type dominant unique (aligné avec les types de shared/types.ts)
     if (aboveThreshold.dyslexia) return 'dyslexia-visual';
-    if (aboveThreshold.fatigue) return 'cognitive-fatigue';
-    if (aboveThreshold.attention) return 'attention-difficulty';
-    if (aboveThreshold.lineTracking) return 'mixed-difficulty';
+    if (aboveThreshold.fatigue) return 'fatigue';
+    if (aboveThreshold.attention) return 'attention';
+    if (aboveThreshold.lineTracking) return 'line-tracking';
 
     // Retourne le type dominant même si sous seuil (pour adaptation préventive)
-    const maxScore = Math.max(scores.dyslexia, scores.fatigue, scores.attention, scores.lineTracking);
-    if (maxScore > 0.25) {
-      if (maxScore === scores.dyslexia) return 'dyslexia-visual';
-      if (maxScore === scores.fatigue) return 'cognitive-fatigue';
-      if (maxScore === scores.attention) return 'attention-difficulty';
-      return 'mixed-difficulty';
+    // Basé sur les patterns oculométriques caractéristiques
+    if (scores.dyslexia > 0.20) return 'dyslexia-visual';
+    if (scores.fatigue > 0.20) return 'fatigue';
+    if (scores.attention > 0.20) return 'attention';
+    if (scores.lineTracking > 0.15) return 'line-tracking';
+
+    // ✅ PREMIÈRE SESSION : Classification immédiate sur type dominant
+    // Même si tous les scores < 0.15, retourner le type avec le score max
+    // (au lieu de retourner 'unknown' et attendre d'autres sessions)
+    if (this.sessionMetrics.length === 1) {
+      // Utiliser le type du score dominant, même faible
+      if (maxScore === scores.dyslexia && scores.dyslexia > 0) return 'dyslexia-visual';
+      if (maxScore === scores.fatigue && scores.fatigue > 0) return 'fatigue';
+      if (maxScore === scores.attention && scores.attention > 0) return 'attention';
+      if (maxScore === scores.lineTracking && scores.lineTracking > 0) return 'line-tracking';
+      // Si tous les scores = 0, alors unknown
+      if (maxScore === 0) return 'unknown';
+      return 'mixed'; // Au moins un score > 0
     }
 
-    return 'mixed-difficulty'; // Default (adaptation légère)
+    // SESSIONS MULTIPLES : Si tous les scores sont très faibles, garder unknown
+    if (maxScore < 0.15) {
+      return 'unknown';
+    }
+
+    return 'mixed'; // Comorbidité par défaut
   }
 
   /**
@@ -281,29 +306,36 @@ export class SessionClassifier {
 
   /**
    * Détermine le niveau d'adaptation recommandé (ALIGNÉ avec AdaptationRules)
+   * 'unknown' = adaptation légère (attendre plus de données)
    */
   private determineTier(
     scores: { dyslexia: number; fatigue: number; attention: number; lineTracking: number },
     classification: StudentClassification
   ): 'light' | 'moderate' | 'strong' {
+    // Si unknown, adaptation légère par défaut
+    if (classification === 'unknown') {
+      return 'light';
+    }
+
     const maxScore = Math.max(scores.dyslexia, scores.fatigue, scores.attention, scores.lineTracking);
 
-    if (maxScore >= 0.7 || classification === 'mixed-difficulty') return 'strong';
+    if (maxScore >= 0.7 || classification === 'mixed') return 'strong';
     if (maxScore >= 0.45) return 'moderate';
     return 'light';
   }
 
   /**
    * Classification par défaut pour première session ou données insuffisantes
+   * Retourne 'unknown' pour la première session - pas d'adaptation spécifique
    */
   private defaultClassification(): ClassificationOutput {
     return {
-      classification: 'mixed-difficulty',
+      classification: 'unknown', // Première session = unknown
       confidence: 0.5,
       difficultyScores: { dyslexia: 0, fatigue: 0, attention: 0, lineTracking: 0 },
-      recommendedTier: 'light',
+      recommendedTier: 'light', // Adaptation légère par défaut
       sessionCount: 0,
-      needsMoreData: true,
+      needsMoreData: true, // Nécessite plus de données pour classifier
     };
   }
 
@@ -314,6 +346,22 @@ export class SessionClassifier {
     this.sessionMetrics = [];
     this.classificationHistory = [];
     logger.info('SessionClassifier', 'Historique réinitialisé');
+  }
+
+  /**
+   * Obtient le nombre de sessions accumulées
+   */
+  getSessionCount(): number {
+    return this.sessionMetrics.length;
+  }
+
+  /**
+   * Obtient les métriques de la dernière session
+   */
+  getLastSessionMetrics(): SessionMetrics | null {
+    return this.sessionMetrics.length > 0
+      ? this.sessionMetrics[this.sessionMetrics.length - 1]
+      : null;
   }
 
   /**

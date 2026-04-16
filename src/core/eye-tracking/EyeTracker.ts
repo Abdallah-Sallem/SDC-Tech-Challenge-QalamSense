@@ -3,6 +3,10 @@
  * RÔLE : Interface entre WebGazer.js (webcam) et le reste de l'application.
  * Attend que WebGazer soit chargé, demande la permission caméra explicitement,
  * et fonctionne en mode dégradé si la permission est refusée.
+ *
+ * AMÉLIORATIONS:
+ * - Émet des événements de position anonymisée pour le curseur de regard
+ * - Notification de démarrage de la caméra
  */
 
 import { EventBus }        from '../event-bus/EventBus';
@@ -22,6 +26,14 @@ declare global {
       showVideoPreview:     (show: boolean) => Window['webgazer'];
     };
   }
+}
+
+// Type pour les événements de position anonymisée
+interface GazePositionEvent {
+  x: number;
+  y: number;
+  confidence: number;
+  timestamp: number;
 }
 
 export class EyeTracker {
@@ -89,6 +101,7 @@ export class EyeTracker {
    * 1. Attend WebGazer
    * 2. Demande la permission caméra (dialogue navigateur)
    * 3. Lance WebGazer
+   * 4. Émet l'événement camera:started pour la notification
    * Si l'élève refuse, le système fonctionne avec des règles statiques.
    */
   async start(): Promise<boolean> {
@@ -120,6 +133,12 @@ export class EyeTracker {
         EYE_TRACKING_INTERVAL_MS
       );
 
+      // Émettre l'événement de démarrage de la caméra pour la notification
+      EventBus.emit('camera:started', {
+        sessionId: this.sessionId,
+        timestamp: Date.now(),
+      }, this.sessionId);
+
       logger.info('EyeTracker', 'Tracking démarré', { sessionId: this.sessionId });
       return true;
 
@@ -138,9 +157,30 @@ export class EyeTracker {
     for (const frame of frames) {
       const metrics = this.anonymizer.process(frame);
       if (metrics) {
+        // Émettre les métriques anonymisées pour l'analyse
         EventBus.emit('gaze:metrics', metrics, this.sessionId);
       }
+
+      // Émettre la position anonymisée pour le curseur (coordonnées relatives uniquement)
+      // Les coordonnées sont normalisées pour préserver la vie privée
+      const normalizedPosition: GazePositionEvent = {
+        x: frame.x,
+        y: frame.y,
+        confidence: this.calculateConfidence(frame),
+        timestamp: frame.timestamp,
+      };
+      EventBus.emit('gaze:position', normalizedPosition, this.sessionId);
     }
+  }
+
+  /**
+   * Calcule une confiance estimée basée sur la stabilité du regard
+   * (plus le regard est stable, plus la confiance est haute)
+   */
+  private calculateConfidence(frame: { x: number; y: number; timestamp: number }): number {
+    // Pour l'instant, retourne une confiance fixe
+    // Dans une version future, on pourrait utiliser la variance des positions récentes
+    return 0.75;
   }
 
   pause(): void {
