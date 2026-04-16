@@ -284,6 +284,27 @@ export class AuthManager {
       .filter((a) => a.role === 'student');
   }
 
+  /**
+   * Supprime un compte élève et retire ses liens éventuels.
+   */
+  deleteStudentAccount(studentId: string): void {
+    const account = this.accounts.get(studentId);
+    if (!account || account.role !== 'student') return;
+
+    this.accounts.delete(studentId);
+
+    // Nettoyer les références de l'élève dans les comptes liés.
+    for (const [id, existing] of this.accounts.entries()) {
+      if (!existing.linkedIds.includes(studentId)) continue;
+      this.accounts.set(id, {
+        ...existing,
+        linkedIds: existing.linkedIds.filter((linkedId) => linkedId !== studentId),
+      });
+    }
+
+    this.saveAccounts();
+  }
+
   // ── Helpers privés ───────────────────────────────────────────────────────────
 
   private createSession(account: UserAccount): void {

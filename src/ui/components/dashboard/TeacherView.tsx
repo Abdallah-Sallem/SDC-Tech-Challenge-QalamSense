@@ -1,5 +1,6 @@
 import { useState, FC, useEffect, useCallback } from 'react';
 import { Charts }            from './Charts';
+import { WordsReadEvolutionChart } from './WordsReadEvolutionChart';
 import { TextUpload }        from './TextUpload';
 import { SessionRepository } from '../../../storage/SessionRepository';
 import { ProfileRepository } from '../../../storage/ProfileRepository';
@@ -55,6 +56,7 @@ interface TeacherViewProps {
   texts:          TeacherText[];
   onTextUploaded: (text: Omit<TeacherText, 'id' | 'uploadedAt'>) => void;
   onAssignText:   (textId: string, studentIds: string[]) => void;
+  onDeleteText:   (textId: string) => void;
   onBack:         () => void;
 }
 
@@ -176,6 +178,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
   texts,
   onTextUploaded,
   onAssignText,
+  onDeleteText,
   onBack,
 }) => {
   const [activeTab,        setActiveTab]        = useState<TeacherTab>('overview');
@@ -187,6 +190,8 @@ export const TeacherView: FC<TeacherViewProps> = ({
   const [dynamicStats, setDynamicStats] = useState<ClassStats>(classStats);
   const [creating,         setCreating]         = useState(false);
   const [copiedId,         setCopiedId]         = useState<string | null>(null);
+  const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
+  const [deletingTextId, setDeletingTextId] = useState<string | null>(null);
 
   const [assigningText,     setAssigningText]    = useState<TeacherText | null>(null);
   const [selectedStudents,  setSelectedStudents] = useState<string[]>([]);
@@ -404,6 +409,87 @@ export const TeacherView: FC<TeacherViewProps> = ({
     }
   };
 
+  const removeStudentProfileFallback = (studentId: string): void => {
+    try {
+      const storedProfiles = JSON.parse(localStorage.getItem('qs_student_profiles') || '[]') as StudentProfile[];
+      const updatedProfiles = storedProfiles.filter((profile) => profile.id !== studentId);
+      localStorage.setItem('qs_student_profiles', JSON.stringify(updatedProfiles));
+    } catch (err) {
+      console.warn('Erreur suppression profil localStorage:', err);
+    }
+  };
+
+  const unassignStudentFromTexts = (studentId: string): void => {
+    texts.forEach((text) => {
+      const assignedIds = text.assignedStudentIds ?? [];
+      if (!assignedIds.includes(studentId)) return;
+      onAssignText(text.id, assignedIds.filter((id) => id !== studentId));
+    });
+  };
+
+  const handleDeleteStudent = async (student: Pick<CreatedStudent, 'id' | 'name'>): Promise<void> => {
+    const confirmed = window.confirm(`Voulez-vous vraiment supprimer ${student.name} ? Cette action est irréversible.`);
+    if (!confirmed) return;
+
+    setDeletingStudentId(student.id);
+
+    try {
+      authManager.deleteStudentAccount(student.id);
+
+      let db: LocalDB | null = null;
+      try {
+        const encryptor = new Encryptor();
+        await encryptor.deriveKey(LOCAL_DB_PASSWORD, FIXED_SALT);
+        db = new LocalDB(encryptor);
+        await db.open();
+
+        const profileRepo = new ProfileRepository(db);
+        const sessionRepo = new SessionRepository(db);
+
+        await profileRepo.delete(student.id);
+        const sessions = await sessionRepo.findByStudent(student.id);
+        await Promise.all(sessions.map((session) => db!.delete('sessions', session.id)));
+      } catch (dbErr) {
+        console.warn('Suppression partielle dans IndexedDB:', dbErr);
+      } finally {
+        db?.close();
+      }
+
+      removeStudentProfileFallback(student.id);
+      unassignStudentFromTexts(student.id);
+
+      setCreatedStudents((prev) => {
+        const updated = prev.filter((entry) => entry.id !== student.id);
+        saveStudents(updated);
+        return updated;
+      });
+
+      setSelectedStudents((prev) => prev.filter((id) => id !== student.id));
+      setAssigningText((prev) => {
+        if (!prev) return prev;
+        const assignedIds = prev.assignedStudentIds ?? [];
+        if (!assignedIds.includes(student.id)) return prev;
+        return {
+          ...prev,
+          assignedStudentIds: assignedIds.filter((id) => id !== student.id),
+        };
+      });
+
+      if (selectedStudentDetail?.profile?.id === student.id) {
+        setActiveTab('students');
+        setSelectedStudentDetail(null);
+        setSelectedSession(null);
+      }
+
+      alert('Élève supprimé.');
+    } catch (err) {
+      console.error('Erreur suppression élève:', err);
+      alert('Erreur lors de la suppression de l\'élève.');
+    } finally {
+      setDeletingStudentId(null);
+    }
+  };
+
   const tabStyle = (tab: TeacherTab): React.CSSProperties => ({
     padding:      '0.5rem 1.1rem',
     border:       'none',
@@ -541,6 +627,22 @@ export const TeacherView: FC<TeacherViewProps> = ({
     setAssigningText(null);
   };
 
+  const handleDeleteText = (textId: string, title: string): void => {
+    const confirmed = window.confirm(`Supprimer le texte \"${title}\" ?`);
+    if (!confirmed) return;
+
+    setDeletingTextId(textId);
+    try {
+      if (assigningText?.id === textId) {
+        setAssigningText(null);
+        setSelectedStudents([]);
+      }
+      onDeleteText(textId);
+    } finally {
+      setDeletingTextId(null);
+    }
+  };
+
   return (
     <div style={{ padding: '1.5rem', fontFamily: 'inherit', maxWidth: 700, margin: '0 auto' }}>
 
@@ -655,6 +757,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
               <div style={{
                 display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.25rem',
                 padding: '0.875rem 1rem', background: '#F1EFE8', borderRadius: 12,
+                position: 'relative',
               }}>
                 <div style={{
                   width: 40, height: 40, borderRadius: '50%', background: '#E1F5EE',
@@ -663,7 +766,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
                 }}>
                   {selectedStudentDetail.profile.name.charAt(0).toUpperCase()}
                 </div>
-                <div>
+                <div style={{ flex: 1 }}>
                   <h3 style={{ color: '#085041', fontWeight: 600, fontSize: '1rem', margin: 0 }}>
                     {selectedStudentDetail.profile.name}
                   </h3>
@@ -671,7 +774,29 @@ export const TeacherView: FC<TeacherViewProps> = ({
                     {selectedStudentDetail.profile.age} ans · {selectedStudentDetail.profile.language === 'ar' ? 'Arabe' : selectedStudentDetail.profile.language === 'mixed' ? 'Bilingue' : 'Français'}
                   </p>
                 </div>
+                <button
+                  onClick={() => {
+                    if (!selectedStudentDetail.profile) return;
+                    void handleDeleteStudent({
+                      id: selectedStudentDetail.profile.id,
+                      name: selectedStudentDetail.profile.name,
+                    });
+                  }}
+                  disabled={deletingStudentId === selectedStudentDetail.profile.id}
+                  style={{
+                    background: deletingStudentId === selectedStudentDetail.profile.id ? '#D3D1C7' : '#A32D2D',
+                    color: '#fff', border: 'none', borderRadius: 8,
+                    padding: '0.5rem 1rem', fontWeight: 500, cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title="Supprimer définitivement cet élève"
+                >
+                  {deletingStudentId === selectedStudentDetail.profile.id ? 'Suppression...' : '🗑️ Supprimer'}
+                </button>
               </div>
+
+              {/* Courbe d'évolution du nombre de mots lus */}
+              <WordsReadEvolutionChart sessions={selectedStudentDetail.sessions.map(s => ({ startedAt: s.startedAt, wordsRead: s.wordsRead }))} />
 
               {/* Classification et Profil */}
               {selectedStudentDetail.profile.classification && (
@@ -1004,17 +1129,34 @@ export const TeacherView: FC<TeacherViewProps> = ({
                             )}
                           </div>
                         </div>
-                        <button
-                          onClick={() => openAssign(t)}
-                          disabled={createdStudents.length === 0}
-                          style={{
-                            padding: '0.4rem 0.875rem', border: '1px solid #1D9E75',
-                            borderRadius: 8, background: '#E1F5EE', color: '#085041',
-                            cursor: createdStudents.length > 0 ? 'pointer' : 'not-allowed',
-                            fontSize: '0.8rem', fontWeight: 500,
-                            whiteSpace: 'nowrap', flexShrink: 0, marginLeft: 12,
-                          }}
-                        >Assigner</button>
+                        <div style={{ display: 'flex', gap: 8, marginLeft: 12 }}>
+                          <button
+                            onClick={() => openAssign(t)}
+                            disabled={createdStudents.length === 0 || deletingTextId === t.id}
+                            style={{
+                              padding: '0.4rem 0.875rem', border: '1px solid #1D9E75',
+                              borderRadius: 8, background: '#E1F5EE', color: '#085041',
+                              cursor: createdStudents.length > 0 && deletingTextId !== t.id ? 'pointer' : 'not-allowed',
+                              fontSize: '0.8rem', fontWeight: 500,
+                              whiteSpace: 'nowrap', flexShrink: 0,
+                              opacity: deletingTextId === t.id ? 0.65 : 1,
+                            }}
+                          >Assigner</button>
+                          <button
+                            onClick={() => handleDeleteText(t.id, t.title)}
+                            disabled={deletingTextId === t.id}
+                            style={{
+                              padding: '0.4rem 0.8rem', border: '1px solid #A32D2D',
+                              borderRadius: 8, background: deletingTextId === t.id ? '#F0ECE8' : '#FFF4F4',
+                              color: '#A32D2D', cursor: deletingTextId === t.id ? 'not-allowed' : 'pointer',
+                              fontSize: '0.8rem', fontWeight: 600,
+                              whiteSpace: 'nowrap', flexShrink: 0,
+                            }}
+                            title="Supprimer ce texte"
+                          >
+                            {deletingTextId === t.id ? 'Suppression...' : 'Supprimer'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1165,18 +1307,34 @@ export const TeacherView: FC<TeacherViewProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <button
                         onClick={() => loadStudentDetail(s.id)}
-                        disabled={selectedStudentDetail?.loading}
+                        disabled={selectedStudentDetail?.loading || deletingStudentId === s.id}
                         style={{
                           padding: '0.4rem 0.875rem',
                           border: '1px solid #1D9E75', borderRadius: 6,
-                          background: selectedStudentDetail?.loading ? '#D3D1C7' : '#E1F5EE',
+                          background: selectedStudentDetail?.loading || deletingStudentId === s.id ? '#D3D1C7' : '#E1F5EE',
                           color: '#085041',
-                          cursor: selectedStudentDetail?.loading ? 'not-allowed' : 'pointer',
+                          cursor: selectedStudentDetail?.loading || deletingStudentId === s.id ? 'not-allowed' : 'pointer',
                           fontSize: '0.8rem', fontWeight: 500,
-                          opacity: selectedStudentDetail?.loading ? 0.6 : 1,
+                          opacity: selectedStudentDetail?.loading || deletingStudentId === s.id ? 0.6 : 1,
                         }}
                       >
                         {selectedStudentDetail?.loading ? '⏳ Chargement...' : '📊 Dashboard'}
+                      </button>
+                      <button
+                        onClick={() => { void handleDeleteStudent(s); }}
+                        disabled={deletingStudentId === s.id}
+                        style={{
+                          padding: '0.4rem 0.7rem',
+                          border: '1px solid #A32D2D', borderRadius: 6,
+                          background: deletingStudentId === s.id ? '#F0ECE8' : '#FFF4F4',
+                          color: '#A32D2D',
+                          cursor: deletingStudentId === s.id ? 'not-allowed' : 'pointer',
+                          fontSize: '0.78rem', fontWeight: 600,
+                          opacity: deletingStudentId === s.id ? 0.7 : 1,
+                        }}
+                        title="Supprimer cet élève"
+                      >
+                        {deletingStudentId === s.id ? 'Suppression...' : 'Supprimer'}
                       </button>
                       <span style={{
                         fontSize: '1rem', fontWeight: 700, color: '#1D9E75',

@@ -112,6 +112,11 @@ export const App: FC = () => {
     ));
   };
 
+  const handleDeleteText = (textId: string) => {
+    setTeacherTexts(prev => prev.filter(t => t.id !== textId));
+    setText(prev => (prev?.id === textId ? null : prev));
+  };
+
   // ── Parent lie un enfant par son ID ──────────────────────────
   const handleLinkChild = (childId: string) => {
     const account = authManager.getAccount(childId);
@@ -171,6 +176,7 @@ export const App: FC = () => {
           setTeacherTexts(prev => [...prev, full]);
         }}
         onAssignText={handleAssignText}
+        onDeleteText={handleDeleteText}
         onBack={() => setPage('home')}
       />
     </div>
@@ -200,11 +206,10 @@ export const App: FC = () => {
       profile={activeProfile}
       text={activeText}
       onExit={() => {
-        // IMPORTANT: Ne PAS vider activeProfile - requis pour text-select
-        // Ne vider que activeText
+        // Correction : retour à l'accueil complet
         setText(null);
-        // Retourner à la sélection de textes pour l'élève
-        setPage('text-select');
+        setActive(null);
+        setPage('home');
       }}
     />
   );

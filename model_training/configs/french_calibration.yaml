@@ -1,0 +1,30 @@
+source_language: cs-CZ
+target_language: fr-FR
+
+# Deployment prior for French cohorts. The base ETDD70 train split is balanced,
+# while real-world prevalence is often lower.
+target_dyslexia_prevalence: 0.10
+
+# Task-name mapping used in reporting and dashboard integration.
+task_label_map:
+  T1_Syllables: Lecture de syllabes
+  T4_Meaningful_Text: Lecture de texte
+  T5_Pseudo_Text: Lecture de pseudo-texte
+
+# Feature-level language adaptation profile.
+# Keys are matched by suffix, so "mean_fix_dur_trial" applies to
+# "T1_Syllables__mean_fix_dur_trial", "T4_Meaningful_Text__mean_fix_dur_trial", etc.
+feature_multipliers:
+  mean_fix_dur_trial: 1.04
+  mean_sacc_ampl_trial: 0.96
+  ratio_progress_regress_trial: 1.08
+  n_between_line_regress_trial: 1.10
+
+feature_offsets:
+  n_within_line_regress_trial: 0.0
+  n_regress_trial: 0.0
+
+notes:
+  - Base model is trained on ETDD70 Czech eye-tracking metrics.
+  - French calibration applies feature transfer + prior shift.
+  - Replace these defaults with pilot French calibration data when available.
