@@ -194,11 +194,18 @@ export const App: FC = () => {
   }
 
   // ── LECTEUR ───────────────────────────────────────────────────
+  // Correction: Retourner à 'text-select' pour l'élève, sinon à la page de rôle
   if (page === 'reader' && activeProfile && activeText) return (
     <Reader
       profile={activeProfile}
       text={activeText}
-      onExit={() => setPage('home')}
+      onExit={() => {
+        // Nettoyer les états du lecteur avant de naviguer
+        setActive(null);
+        setText(null);
+        // Retourner à la sélection de textes pour l'élève
+        setPage('text-select');
+      }}
     />
   );
 

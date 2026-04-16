@@ -325,7 +325,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
   }, [activeTab]);
 
   const loadStudentDetail = async (studentId: string) => {
-    // État de chargement immédiat
+    // État de chargement immédiat - réinitialiser complètement
     setSelectedStudentDetail({
       profile: null,
       stats: null,
@@ -334,6 +334,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
       notFound: false,
     });
     setActiveTab('student-detail');
+    setSelectedSession(null); // Reset selected session
 
     try {
       const encryptor = new Encryptor();
@@ -349,7 +350,7 @@ export const TeacherView: FC<TeacherViewProps> = ({
         profileRepo.findById(studentId),
         sessionRepo.getStats(studentId),
         sessionRepo.findByStudent(studentId),
-      ]);
+      ]).catch(() => [null, null, []]); // Fallback si erreur partielle
 
       // Si le profil n'existe pas dans la DB chiffrée, chercher dans localStorage
       if (!profile) {
@@ -361,10 +362,8 @@ export const TeacherView: FC<TeacherViewProps> = ({
             if (foundProfile) {
               setSelectedStudentDetail({
                 profile: foundProfile,
-                stats,
-                sessions: sessions.sort((a, b) =>
-                  new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-                ),
+                stats: stats ?? { totalSessions: 0, avgDifficulty: 0.5, totalWordsRead: 0, mostCommonLanguage: 'fr' },
+                sessions: sessions ?? [],
                 loading: false,
                 notFound: false,
               });
@@ -387,15 +386,14 @@ export const TeacherView: FC<TeacherViewProps> = ({
 
       setSelectedStudentDetail({
         profile,
-        stats,
-        sessions: sessions.sort((a, b) =>
-          new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-        ),
+        stats: stats ?? { totalSessions: 0, avgDifficulty: 0.5, totalWordsRead: 0, mostCommonLanguage: 'fr' },
+        sessions: sessions ?? [],
         loading: false,
         notFound: false,
       });
     } catch (err) {
       console.error('Erreur chargement élève:', err);
+      // Ne pas bloquer l'UI - montrer un état vide avec message
       setSelectedStudentDetail({
         profile: null,
         stats: null,
